@@ -198,9 +198,19 @@ typedef struct  {
 } Lamp_TypeDef;	
 
 //================================================        ТИП ДАННЫХ "ДИСПЛЕЙ"        ================================================//
+//Структуру D одновременно используют основной цикл и прерывание TIM4 (Dynamic_Indication).
+//Чтобы они не перезаписывали друг друга, у каждого поля один хозяин:
+//  основной цикл пишет, ЧТО показать: Lamp[].Num, точки Lamp[].Dot1/Dot2_State, menu, state,
+//    brg_all (общая яркость ламп), v_all (яркость подсветки), effect_off_mask,
+//    а также запрос эффекта смены цифр Lamp[].Change = 1 (Effect_Request);
+//  прерывание пишет, КАК это выглядит сейчас: Lamp[].BRG, E_Type, Num2, Num_Set, Num_Prew,
+//    BRG_Prew, BRG_Subtraction, E_Delay, BRG_Counter, Change (ход эффекта), id, всё про шум
+//    (rand_*, effect_noise, v_noise), h_all (радуга), counter_1s.
+//Если основному циклу нужно поменять сразу несколько полей (меню, режим и запрос эффекта),
+//он делает это одной операцией с запретом прерываний — Display_Switch() в main.c.
 typedef struct	{
-	float v_all;						//Яркость светодиодов
-	float rand_v_all;				//Рандомная яркость светодиодов
+	float v_all;						//Яркость светодиодов (пишет основной цикл, уже с учётом v_noise)
+	float v_noise;					//Множитель яркости светодиодов от эффекта шума, 1 — без шума (пишет прерывание)
 	float h_all;						//Цвет светодиодов
 	float rand_h_all;				//Рандомнаый цвет светодиодов
 	
@@ -220,6 +230,7 @@ typedef struct	{
 	uint8_t menu;						//Menu for showing
 	uint8_t state;					//0 - browsing, 1 - settings, smth else - in process
 	uint8_t chg_menu; 			//требуемое меню отображения
+	uint8_t effect_off_mask;	//Меню таймера: бит i — у лампы i выключить эффект смены цифр (пишет Show_TIMER)
 	
 	uint8_t id;							//номер текущей лампы, находящейся в обработке
 	Lamp_TypeDef Lamp[LAMPS_NUMBER];	

@@ -96,8 +96,10 @@ void Display_Init(void);
 void Show_Menu(int8_t dir);
 
 void Chg_BRG_All(uint8_t);
+void Lamps_BRG_Normal(void);
 void Chg_Effect_All(uint8_t effect);
 void Effect_Request(void);
+void Display_Switch(uint8_t menu, uint8_t state);
 void Effect_Noise(void);
 void Effect_Noise_Off(void);
 
@@ -446,15 +448,19 @@ int main(void)
 		D.LEDS_max = S.leds_max == 0 ? 0.0 : (float)(0.99/(10-S.leds_max));
 		D.LEDS_min = S.leds_min == 0 ? 0.0 : (float)(0.99/(10-S.leds_min));
 		test2 = ((D.LEDS_max - D.LEDS_min)*light) + D.LEDS_min;
-		D.v_all = hsv_v_increase*test2;
+		//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
+		//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
+		D.v_all = hsv_v_increase*test2*D.v_noise;
 		
 		
 		BRG_max = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_max/10.0 + 0.1)) + BRG_MIN;
 		BRG_min = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_min/10.0 + 0.1)) + BRG_MIN;
 		test = (uint8_t)((BRG_max - BRG_min)*light) + BRG_min;
 
+		//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —
+		//раньше здесь стоял Chg_BRG_All(test), который каждый круг сбивал мигание курсора
+		//в настройках и яркость эффекта шума, выставленные прерыванием.
 		D.brg_all = test;
-		Chg_BRG_All(test);
 
 		//Обновляем подсветку
 		Set_LEDs();
@@ -552,9 +558,7 @@ int main(void)
 			
 			//Возвращаемся к просмотру времени с применением эффекта по истечению счетчика
 			if (A.any_action_counter < TIME_WATCH && D.menu != TIME && D.menu != TIMER) {
-				Effect_Request();
-				D.menu = TIME;
-				D.state = BROWSING;
+				Display_Switch(TIME, BROWSING);
 			}
 
 //================================================		GO TO SETTING MENU	================================================//
@@ -581,9 +585,7 @@ int main(void)
 							timer_melody_00 = timer_melody_00+1 > SONG_LAST ? 1 : timer_melody_00+1;
 						}*/
 						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
-						Effect_Request();
-						D.state = BROWSING;
-						D.menu = TIME;
+						Display_Switch(TIME, BROWSING);
 					}
 				//В любом другом режиме - переходим в настройки
 				} else {
@@ -635,8 +637,7 @@ int main(void)
 					
 					//Если находились в основном меню или в меню другого будильника - переходим в меню I или II будильника
 					if ((D.menu >= TIME && D.menu <= SETS9) || (Alarm_Number != ((D.menu >= A0_TIME && D.menu <= A0_INTERVAL) ? 0 : 1))) {
-						Effect_Request();
-						D.menu = (Alarm_Number == 0 ? A0_TIME : A1_TIME);
+						Display_Switch(Alarm_Number == 0 ? A0_TIME : A1_TIME, BROWSING);
 						Play_Music(PLAY_SYSTEM, SONG_GOTO_ALARM, S.volume_menu, 1);
 					//Если находились в меню I или II будильника - включаем / отключаем I или II будильник
 					} else {
@@ -664,13 +665,12 @@ int main(void)
 				//Читаем данные из FLASH
 				FLASH_ReadSettings();
 				Timer.melody_counter = TIMER_STOP;
-				Effect_Request();
+				//Запрос эффекта смены цифр теперь делает Display_Switch() вместе со сменой меню
 				//Если находимся в главном меню - запускаем настройку таймера
 				if(D.menu == TIME) {
 					Play_Music(PLAY_SYSTEM, SONG_GOTO_TIMER, S.volume_menu, 1);
 					//S.timer_melody_counter = TIMER_STOP;
-					D.menu = TIMER;
-					D.state = SETTINGS;
+					Display_Switch(TIMER, SETTINGS);
 					Timer.minutes = S.Timer.minutes;
 					Timer.seconds = S.Timer.seconds;
 					Show_Menu(0);
@@ -679,8 +679,7 @@ int main(void)
 					//Сбратываем возможный счетчик таймера
 					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					//S.timer_melody_counter = TIMER_STOP;
-					D.menu = TIME;
-					D.state = BROWSING;
+					Display_Switch(TIME, BROWSING);
 					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
 				}
 				Buttons_Reset();
@@ -1075,7 +1074,9 @@ int main(void)
 					//При нажатии обеих кнопок сохраняем настройки и никуда не переходим
 					if (A.both_press == SHORT_PRESS) {
 						S.effect_change = D.Lamp[4].Num;
-						Chg_Effect_All(S.effect_change);
+						//Раньше здесь был Chg_Effect_All(): он писал E_Type и Num_Prew, которыми
+						//владеет прерывание. Оно и так в каждом тике ставит лампам S.effect_change
+						//(Effect_Noise_Off), а в режиме настройки держит Num_Prew = Num.
 					}
 				}	break;
 				
@@ -1206,10 +1207,8 @@ int main(void)
 				
 				//Настройка Максимальной и Минимальной яркости ламп
 				case SETS9:	{
-					//Устанавливаем новую яркость ламп
-					D.Lamp[3].BRG = BRG_min;
-					D.Lamp[4].BRG = BRG_max;	
-					
+					//Новую яркость ламп 3 и 4 (BRG_min и BRG_max) показывает прерывание, см. Lamps_BRG_Normal()
+
 					//Определяем направление изменения + или -
 					diff = Get_Click_Diff(1, 1, 1);
 					
@@ -1272,8 +1271,7 @@ int main(void)
 				
 				D.state = BROWSING;
 				D.menu = TIME;
-				
-				Chg_BRG_All(D.brg_all);				
+				//Яркость ламп после настройки восстановит прерывание (Lamps_BRG_Normal)
 			}
 		}
 		
@@ -1794,8 +1792,7 @@ void Effect_Noise(void){
 					//Получить значение для мерцания
 					D.rand_flashing = random % 3 + 1;
 					
-					//Получаем текущие значения яркости и цвета светодиодов
-					D.rand_v_all = D.v_all;
+					//Получаем текущий цвет светодиодов (яркость шум меняет через множитель D.v_noise)
 					D.rand_h_all = D.h_all;
 					
 					//Расчитываем вероятность выполнения эффекта (13-100%)
@@ -1863,12 +1860,12 @@ void Effect_Noise(void){
 							//HV(DS3231.MSB_temp < OVERHEAT ? 1 : 0);
 							Chg_BRG_All(random % BRG_MAX);
 							//Изменяем яркость светодиодов
-							if(D.rand_noise > 84 && D.rand_noise < 88) D.v_all = D.rand_v_all*(0.4/(random%4+1)+0.6);
+							if(D.rand_noise > 84 && D.rand_noise < 88) D.v_noise = (0.4/(random%4+1)+0.6);
 						//D.h_all = (random%360);
 						} else {
 							//HV(0);
 							Chg_BRG_All(D.brg_all);
-							D.v_all = D.rand_v_all;
+							D.v_noise = 1.0f;
 						//D.h_all = D.rand_h_all;
 						}
 					}
@@ -1899,7 +1896,7 @@ void Effect_Noise(void){
 							//D.Lamp[i].BRG_Subtraction = 0;
 							D.Lamp[i].BRG = D.brg_all;
 						//D.Lamp[i].BRG_Prew = 0;
-								D.v_all = D.rand_v_all;
+								D.v_noise = 1.0f;
 							//D.h_all = D.rand_h_all;
 						}	
 					}
@@ -1914,15 +1911,45 @@ void Effect_Noise_Off (void) {
 	for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
 		D.Lamp[i].Num2 = (D.menu == SETS3 && i == 4) ? D.Lamp[i].Num2 : X;
 		//D.Lamp[i].Num_Set = D.Lamp[i].Num;
-		if (D.menu != TIMER) D.Lamp[i].E_Type = S.effect_change;
+		//Эффект смены цифр. В меню таймера Show_TIMER() просит выключить его у части ламп
+		//через effect_off_mask (раньше она писала E_Type сама, наперегонки с прерыванием)
+		D.Lamp[i].E_Type = (D.menu == TIMER && (D.effect_off_mask & (1u << i))) ? E_OFF : S.effect_change;
 		//D.Lamp[i].BRG_Subtraction = 0;
-		D.Lamp[i].BRG = (D.menu==SETS9 ? (i==3 ? BRG_min : (i==4 ? BRG_max : D.brg_all)) : D.brg_all);
+		//Яркость выставляет Lamps_BRG_Normal() в начале каждого тика
 	}
+	D.v_noise = 1.0f;		//Подсветка без приглушения шумом
+}
+
+//Обычная яркость всех ламп по общей яркости D.brg_all (её считает основной цикл по
+//освещённости). Прерывание вызывает это в начале каждого тика, а эффект шума и мигание
+//курсора в настройках затем меняют яркость поверх. Так яркостью ламп владеет только
+//прерывание: раньше основной цикл тоже писал её (Chg_BRG_All) и сбивал эти эффекты.
+void Lamps_BRG_Normal(void) {
+	uint8_t brg = D.brg_all < BRG_MIN ? BRG_MIN : D.brg_all;
+	D.Lamp[0].BRG = brg > BRG_MAX*2/3 ? BRG_MAX*2/3 : brg;		//Разделительные точки, как в Chg_BRG_All()
+	for (uint8_t i = 1; i < LAMPS_NUMBER; i++)
+		//В меню настройки яркости лампы 3 и 4 показывают минимальную и максимальную яркость
+		D.Lamp[i].BRG = (D.menu==SETS9 ? (i==3 ? BRG_min : (i==4 ? BRG_max : brg)) : brg);
+}
+
+//Смена меню и режима вместе с запросом эффекта смены цифр — одной операцией.
+//Если прерывание TIM4 выполнится между этими записями, в режиме настройки оно успеет
+//сбросить запрос эффекта у текущей лампы, и одна цифра сменится без эффекта.
+//Effect_Request(), как и раньше, смотрит на текущее (прежнее) меню.
+void Display_Switch(uint8_t menu, uint8_t state) {
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	Effect_Request();
+	D.menu = menu;
+	D.state = state;
+	__set_PRIMASK(primask);
 }
 
 void Display_Init(void) {
 	D.brg_all = BRG_START;
 	D.id = 0;
+	D.v_noise = 1.0f;			//Подсветка без приглушения шумом
+	D.effect_off_mask = 0;
 
 	D.Lamp[0].Model = NEON_DOT;
 	D.Lamp[0].BRG = BRG_START;
@@ -2026,7 +2053,10 @@ void Dynamic_Indication(void){
 
 //	else D.Lamp[3].Num2 = 11;
 //	if(D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew) D.Lamp[D.id].Change = 1;
-	
+
+	//Обычная яркость ламп; шум и мигание курсора ниже меняют её поверх
+	Lamps_BRG_Normal();
+
 	//Если не находимся в режиме настройки
   if (D.state == BROWSING/*D.chg_counter == 0*/) {
 		
@@ -2700,9 +2730,14 @@ void Buttons_Check(void) {
 }
 
 void Buttons_Reset(void) {
+	//Три поля сбрасываются одной операцией: иначе прерывание (Buttons_Check) может
+	//выполниться посередине и увидеть одну кнопку сброшенной, а двойное нажатие — нет
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
 	A.Button[0].state = NO_PRESS;
 	A.Button[1].state = NO_PRESS;
 	A.both_press = NO_PRESS;
+	__set_PRIMASK(primask);
 }
 
 //Функция возвращает дифференциальное значение в зависимости от скорости кликов
@@ -3127,16 +3162,13 @@ void Show_TIMER(void){
 			Timer.seconds = Timer.seconds-1 < 0 ? 59 : Timer.seconds-1;
 		}
 
-		for(uint8_t i = 1; i < LAMPS_NUMBER; i++){
-			//Если зажата какая-то кнопка - отменяем эффект смены цифр
-			if(HAL_GPIO_ReadPin(GPIOA, Button_1_Pin) == GPIO_PIN_RESET || HAL_GPIO_ReadPin(GPIOA, Button_2_Pin) == GPIO_PIN_RESET) {
-				D.Lamp[i].E_Type = E_OFF;
-				D.Lamp[i].BRG = D.brg_all;	
-			} else {
-				D.Lamp[i].E_Type = S.effect_change;
-			}
-		}
-		
+		//Если зажата какая-то кнопка - отменяем эффект смены цифр на всех лампах.
+		//Сам E_Type (и яркость) выставляет прерывание по маске, см. Effect_Noise_Off()
+		if(HAL_GPIO_ReadPin(GPIOA, Button_1_Pin) == GPIO_PIN_RESET || HAL_GPIO_ReadPin(GPIOA, Button_2_Pin) == GPIO_PIN_RESET)
+			D.effect_off_mask = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4);
+		else
+			D.effect_off_mask = 0;
+
 		D.Lamp[1].Num = Timer.minutes/10;
 		D.Lamp[2].Num = Timer.minutes%10;
 		D.Lamp[3].Num = Timer.seconds/10;
@@ -3151,24 +3183,17 @@ void Show_TIMER(void){
 		
 		//Выводим мс без эффекта на первые две лампы
 		if(seconds != -2 && D.state == BROWSING && seconds == DS3231.seconds){
-			D.Lamp[1].E_Type = E_OFF;
-			D.Lamp[1].BRG = D.brg_all;
+			D.effect_off_mask = (1u << 1) | (1u << 2);		//Лампы 1 и 2 без эффекта
 			D.Lamp[1].Num = DS3231.mseconds/100;
-		
-			D.Lamp[2].E_Type = E_OFF;
-			D.Lamp[2].BRG = D.brg_all;
 			D.Lamp[2].Num = (DS3231.mseconds/10)%10;
 		//Выводим 00 + возвращаем эффект
 		} else {
-			D.Lamp[1].E_Type = S.effect_change;
-			D.Lamp[2].E_Type = S.effect_change;
-			
+			D.effect_off_mask = 0;
+
 			D.Lamp[1].Num = 0;
-			D.Lamp[2].Num = 0;		
+			D.Lamp[2].Num = 0;
 		}
-		D.Lamp[3].E_Type = S.effect_change;
-		D.Lamp[4].E_Type = S.effect_change;
-		
+
 		D.Lamp[3].Num = Timer.seconds/10;
 		D.Lamp[4].Num = Timer.seconds%10;
 
