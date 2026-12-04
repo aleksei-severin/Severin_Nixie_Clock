@@ -91,7 +91,9 @@ const char *song[] =
 	//10 Laputa
 	":d=4,o=6,b=125:8c,8d,d#.,8d,d#,g,2d.,g5,c.,8a#5,c,d#,2a#.5,g5,g#.5,8g5,8g#5,d#.,g.5,8f#5,8g5,d#.,d.,8a5,a5,d,2d,p,8c,8d,d#.,8d,d#,g,2d.,g5,c.,8a#5,c,d#,2a#.5,g5,g#.5,8d#,d,d#,f,8g,d#,p,8d#,8d,c,d,b5,2c",
 	//11 ПЕСЕНКА КРОКОДИЛА ГЕНЫ
-	//":d=4,o=5,b=120:8a,8a#,a,8d,8e,8f,8d,8a,8a#,a,8e,8f,8g,8e,8a,8a#,a,8e,8f,g,8a,8a#,2a,p,8d6,8d#6,d6,8a,8a#,8c6,8a,8d6,8d#6,d6,8g,8a,8a#,8d6,8c6,8a#,d6,8a,8f,e,8g,8f,2d,p,8d,8f,f,e,p,8e,8g,g,f,p,8f,8a,a,g,p,8a#,8a,2c6,p,8a,8c6,c6,a#,p,8g,8a#,a#,a,p,8f,8a,2g,2a,c6,2p,8a,8c6,c6,a#,p,8g,8a#,a#,a,p,8f,8a,2g,2a,d,16d,16e,16f,16a,16c6,16a#,16a,16a#,16a,16g,16f,16e,8d",
+	//Возвращена на место: без неё все мелодии с 12-й сдвигались на один номер
+	//относительно комментариев, таблицы октав и мелодии таймера, а номера 99 не было.
+	":d=4,o=5,b=120:8a,8a#,a,8d,8e,8f,8d,8a,8a#,a,8e,8f,8g,8e,8a,8a#,a,8e,8f,g,8a,8a#,2a,p,8d6,8d#6,d6,8a,8a#,8c6,8a,8d6,8d#6,d6,8g,8a,8a#,8d6,8c6,8a#,d6,8a,8f,e,8g,8f,2d,p,8d,8f,f,e,p,8e,8g,g,f,p,8f,8a,a,g,p,8a#,8a,2c6,p,8a,8c6,c6,a#,p,8g,8a#,a#,a,p,8f,8a,2g,2a,c6,2p,8a,8c6,c6,a#,p,8g,8a#,a#,a,p,8f,8a,2g,2a,d,16d,16e,16f,16a,16c6,16a#,16a,16a#,16a,16g,16f,16e,8d",
 	//12 GolubojVagon
 	":b=125:8e2,8a2,8g#2,8a2,8b2,8a2,8g2,8a2,4g2,4f2,2f2,8d2,8g2,8f#2,8g2,8a2,8g2,8d2,8f2,2e2,8p,8e2,8a2,8g#2,8a2,8b2,8a2,8g2,8f2,4e2,4d2,2a2,8e2,8c3,8b2,8a2,8g#2,8a2,8b2,8g#2,2a2",
 	//"Simply-red:d=8,o=5,b=100:a,16d,16g,d,b,16d,16g,d,a,g,a,16d,16g,d,b,16d,16g,d,a,g,a,16e,16a,e,a,16e,16a,e,a,e,a,16d#,16a,d#,a,16d#,16a,d#,a,d#,a,16d,16g,d,b,16d,16g,d,a,g,a,16d,16g,d,b,16d,16g,d,a,g,a,16e,16a,e,a,16e,16a,e,a,e,2a.,d,16d,16g,d,d,16d,16g,d,d,d,d,16d,16g,d,d,16d,16g,d,d,d,e,16e,16a,e,e,16e,16a,e,e,e,2d#.,d,16d,16g,d,d,16d,16g,d,d,d,d,16d,16g,d,d,16d,16g,d,d,d,e,16e,16a,e,e,16e,16a,e,e,e,d#,16d#,16a,d#,d#,16d#,16a,d#,d#,d#,a,16d,16g,d,b,16d,16g,d,a,g,a,16d,16g,d,b,16d,16g,d,a,g,a,16e,16a,e,a,16e,16a,e,a,e,a,16d#,16a,d#,a,16d#,16a,d#,a,d#,a,16d,16g,d,b,16d,16g,d,a,g,a,16d,16g,d,b,16d,16g,d,a,g,a,16e,16a,e,a,16e,16a,e,a,e,2a",	
@@ -287,6 +289,18 @@ const char *song[] =
 	":b=125:4g2,8e2,8e2,4g2,8e2,8e2,8g2,8f2,8e2,8d2,2c2,4a2,8c3,8a2,4g2,8e2,8e2,8g2,8f2,8e2,8d2,2c2,4a2,8c3,8a2,4g2,8e2,8e2,8g2,8f2,8e2,8d2,2c2"
 };
 
+//Число мелодий считается по самой таблице, а не задаётся вручную: если мелодию
+//убрать или добавить, все проверки номера изменятся вместе с ней.
+//Номера 1..SONG_LAST выбираются в меню, 0 у будильника — режим «новая мелодия каждый день».
+#define SONG_COUNT	((int)(sizeof(song) / sizeof(song[0])))
+#define SONG_LAST		(SONG_COUNT - 1)
+//Номер мелодии выводится на две лампы, поэтому больше 99 быть не может
+_Static_assert(SONG_COUNT <= 100, "song[]: номер мелодии выводится двумя цифрами, максимум 99");
+
+//Мелодия таймера по умолчанию
+#define TIMER_DEFAULT_MELODY	79		//«Миссия невыполнима» (MISSION)
+_Static_assert(TIMER_DEFAULT_MELODY <= SONG_LAST, "TIMER_DEFAULT_MELODY за пределами song[]");
+
 /*
 //SYSTEM RINGTONES
 const char *song_sys[] =
@@ -359,6 +373,7 @@ const char *song_sys[] =
 	//12 Misc - Ner Ner
 	//":d=4,o=6,b=120:c,8a5."
 };
+#define SONG_SYS_COUNT	((int)(sizeof(song_sys) / sizeof(song_sys[0])))
 
 //SYSTEM RINGTONES
 const char *pause_sys[] =
@@ -368,6 +383,7 @@ const char *pause_sys[] =
 	//1 - 0.1 seconds b=200
 	":b=400:p"
 };
+#define PAUSE_SYS_COUNT	((int)(sizeof(pause_sys) / sizeof(pause_sys[0])))
 
 /* USER CODE END PD */
 
@@ -618,6 +634,7 @@ float test2;
 uint32_t dlit;
 uint8_t DS3231_A_I[2];	//прерывания будильников для проверки
 //HAL_StatusTypeDef I2C_FLAG_TEST;
+uint32_t reset_flags;		//Причина последнего сброса (копия RCC->CSR при старте), см. main()
 
 /* USER CODE END 0 */
 
@@ -628,7 +645,12 @@ uint8_t DS3231_A_I[2];	//прерывания будильников для пр
 int main(void)
 {
   /* USER CODE BEGIN 1 */
-
+	//Запоминаем причину сброса и сразу очищаем флаги. Сами они сбрасываются
+	//только при отключении питания: без очистки флаг программного сброса после
+	//прошивки оставался бы взведённым, и любой следующий сброс (кнопкой NRST или
+	//сторожевым таймером) снова сбрасывал бы настройки и время в Set_Default().
+	reset_flags = RCC->CSR;
+	__HAL_RCC_CLEAR_RESET_FLAGS();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -709,13 +731,17 @@ int main(void)
 	HAL_TIM_Base_Start(&htim4);
 	HAL_TIM_Base_Start_IT(&htim4);
 	HV(1);
+	//Сторожевой таймер запускаем последним: до этого места старт может идти
+	//долго (опрос DS3231, мелодия первого запуска), а дальше его сбрасывает основной цикл
+	Watchdog_Start();
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
 	while (1)
   {
-		
+		Watchdog_Refresh();	//Основной цикл жив — сторож не перезагружает часы
+
 //================================================		GET DS3231 DATA		================================================//	
 		DS3231_Get_Data();
 //================================================      ПРОВЕРКА БИТА ТЫСЯЧЕЛЕТИЯ      ================================================//
@@ -828,7 +854,7 @@ int main(void)
 								
 								//Сохраняем новый номер мелодии
 								//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-								DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > 99 ? 1 : melody+1) : ((melody==0 || melody>99) ? 1 : melody)));
+								DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
 								//Возвращаем режим Alarm when hours, minutes, and seconds match
 								DS3231_Alarm_Every_Time(i,DS3231_A_I[i]);
 								//Воспроизводим короткую мелодию
@@ -886,7 +912,7 @@ int main(void)
 					} else {
 						Timer.melody_counter = TIMER_STOP;
 						/*if(S.timer_melody == 0 && timer_seconds == 0 && timer_minutes == 0) {
-							timer_melody_00 = timer_melody_00+1 > 99 ? 1 : timer_melody_00+1;
+							timer_melody_00 = timer_melody_00+1 > SONG_LAST ? 1 : timer_melody_00+1;
 						}*/
 						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
 						Effect_Request();
@@ -985,7 +1011,7 @@ int main(void)
 				//Выходим к просмотру времени
 				} else {
 					//Сбратываем возможный счетчик таймера
-					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) Timer.melody_00 = Timer.melody_00+1 > 99 ? 1 : Timer.melody_00+1;
+					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					//S.timer_melody_counter = TIMER_STOP;
 					D.menu = TIME;
 					D.state = BROWSING;
@@ -1028,7 +1054,7 @@ int main(void)
 						D.menu = TIME;
 						D.state = BROWSING;
 						if(S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) {
-							Timer.melody_00 = Timer.melody_00+1 > 99 ? 1 : Timer.melody_00+1;
+							Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 						}
 						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
 						Buttons_Reset();
@@ -1111,7 +1137,7 @@ int main(void)
 						//Определяем направление изменения + или -
 						//diff = Get_Click_Diff(1, 5, 10);
 						int8_t a_m = a_melody + Get_Click_Diff(1, 5, 10);
-						a_melody = (a_m > 99 ? 0 : (a_m < 0 ? 99 : a_m));
+						a_melody = (a_m > SONG_LAST ? 0 : (a_m < 0 ? SONG_LAST : a_m));
 						//if (a_melody > 99) a_melody = 0;
 						
 						//Выводим новые значения на дисплей
@@ -1332,7 +1358,7 @@ int main(void)
 						//Определяем направление изменения + или -
 						//diff = Get_Click_Diff(1, 5, 10);
 						int8_t t = timer_melody + Get_Click_Diff(1, 5, 10);
-						timer_melody = (t > 99 ? 0 : (t < 0 ? 99 : t));
+						timer_melody = (t > SONG_LAST ? 0 : (t < 0 ? SONG_LAST : t));
 						//if (timer_melody > 99) timer_melody = 0;
 						
 						//Выводим новые значения на дисплей
@@ -1570,7 +1596,7 @@ int main(void)
 				//играем мелодию
 				if(A.both_press == LONG_PRESS) {
 					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) {
-						Timer.melody_00 = Timer.melody_00+1 > 99 ? 1 : Timer.melody_00+1;
+						Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					}
 					Buttons_Reset();
 					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
@@ -3095,7 +3121,7 @@ void Check_Alarms(void){
 						Reset_Alarm(i);
 						//Сохраняем новый номер мелодии
 						//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-						DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > 99 ? 1 : melody+1) : ((melody==0 || melody>99) ? 1 : melody)));
+						DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
 						//Возвращаем режим Alarm when hours, minutes, and seconds match
 						DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
 					}
@@ -3180,7 +3206,7 @@ void Check_Alarms(void){
 							Reset_Alarm(i);
 							//Сохраняем новый номер мелодии
 							//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > 99 ? 1 : melody+1) : ((melody==0 || melody>99) ? 1 : melody)));
+							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
 							//Возвращаем режим Alarm when hours, minutes, and seconds match
 							DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
 						}
@@ -3218,7 +3244,7 @@ void Check_Alarms(void){
 							Reset_Alarm(i);
 							//Сохраняем новый номер мелодии
 							//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > 99 ? 1 : melody+1) : ((melody==0 || melody>99) ? 1 : melody)));
+							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
 							//Возвращаем режим Alarm when hours, minutes, and seconds match
 							DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
 						}
@@ -3253,7 +3279,7 @@ void Check_Alarms(void){
 			Timer.melody_counter = TIMER_STOP;
 			//Сохраняем новый номер мелодии
 			//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-			if(S.Timer.melody == 0) Timer.melody_00 = Timer.melody_00+1 > 99 ? 1 : Timer.melody_00+1;
+			if(S.Timer.melody == 0) Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 		}
 	}
 }
@@ -3313,7 +3339,7 @@ uint8_t DS3231_Get_Melody(uint8_t alarm_number){
 		uint8_t melody = (DS3231.A[alarm_number].date);
 		
 		//Если получили невалидную мелодию - установили первую
-		if (melody > 99 || melody == 0) {
+		if (melody > SONG_LAST || melody == 0) {
 			melody = 1;
 			DS3231_Set_Melody(alarm_number, melody);
 		}
@@ -3528,7 +3554,7 @@ void Show_Year(void){
 }
 void Set_Default(void){
 	//Set Time, Date, Year if it's Software reset.
-	if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST))	{
+	if (reset_flags & RCC_CSR_SFTRSTF)	{	//Флаги прочитаны и очищены в начале main()
 		
 		DS3231_Set_Time();
 
@@ -3552,13 +3578,13 @@ void Set_Default(void){
 			
 		S.Timer.minutes = 15;    			//По умолчанию таймер на 15 минут 0 секунд
 		S.Timer.seconds = 0;    			//По умолчанию таймер на 15 минут 0 секунд
-		S.Timer.melody = 79;					//По умолчанию 79 мелодия таймера
+		S.Timer.melody = TIMER_DEFAULT_MELODY;	//По умолчанию «Миссия невыполнима»
 
 		DS3231_Get_Data();
 
 		for(uint8_t i=0; i<2; i++) {
 			
-			DS3231_Set_Melody(i, ((DS3231.seconds*(2+i))%98 + 2));  //Устанавливаем рандомную мелодию (исключая первую)
+			DS3231_Set_Melody(i, ((DS3231.seconds*(2+i)) % (SONG_LAST-1) + 2));  //Устанавливаем рандомную мелодию 2..SONG_LAST (исключая первую)
 			
 			S.Alarm[i].melody = 0;      //По умолчанию режим новой мелодии
 			S.Alarm[i].volume = 9;      //По умолчанию громкость будильника 9
@@ -3651,14 +3677,14 @@ void Check_All_Data(void){
 		S.Timer.seconds = 0;
 		mistake_flag = 1;
 	}
-	if(S.Timer.melody > 99) {
-		S.Timer.melody = 79;	//Миссия невыполнима
+	if(S.Timer.melody > SONG_LAST) {
+		S.Timer.melody = TIMER_DEFAULT_MELODY;	//Миссия невыполнима
 		mistake_flag = 1;
 	}
 	
 	Timer.melody_counter = TIMER_STOP;
 	
-	Timer.melody_00 = (S.Timer.melody == 0 ? 79 : S.Timer.melody);
+	Timer.melody_00 = (S.Timer.melody == 0 ? TIMER_DEFAULT_MELODY : S.Timer.melody);
 
 	//Подготавливаем отфильтрованное значение освещенности
 	for (uint8_t i=0; i<ADC_BUF; i++){
@@ -3697,7 +3723,7 @@ void Check_All_Data(void){
 		//Устанавливаем срабатывание будильника по времени.
 		DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
 
-		if(S.Alarm[i].melody > 99){
+		if(S.Alarm[i].melody > SONG_LAST){
 			S.Alarm[i].melody = 0;
 			mistake_flag = 1;
 		}
@@ -3941,6 +3967,12 @@ void Set_LEDs(void){
 
 void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave){
 	rtttl_stop();
+	//Номер за пределами таблицы прочитал бы память за её концом (так мелодия 99
+	//играла щелчок SONG_TAP). Неверный номер мелодии заменяем первой, как в
+	//DS3231_Get_Melody(); неверный системный звук просто не играем.
+	if (play_type == PLAY_MELODY && play_number > SONG_LAST) play_number = 1;
+	if (play_type == PLAY_SYSTEM && play_number >= SONG_SYS_COUNT) return;
+	if (play_type == PLAY_PAUSE && play_number >= PAUSE_SYS_COUNT) return;
 	if (play_type == PLAY_SYSTEM) dlit = rtttl_convert(song_sys[play_number], strlen(song_sys[play_number]), play_octave, 1);
 	else if (play_type == PLAY_MELODY) dlit =  rtttl_convert(song[play_number], strlen(song[play_number]), play_octave, 1);
 	else if (play_type == PLAY_PAUSE) dlit =  rtttl_convert(pause_sys[play_number], strlen(pause_sys[play_number]), play_octave, 1);
@@ -4056,7 +4088,7 @@ void FLASH_WriteSettings(void) {
 
 	erase.TypeErase = FLASH_TYPEERASE_PAGES;
 	erase.PageAddress = MY_FLASH_PAGE_ADDR;
-	erase.NbPages = 2;
+	erase.NbPages = 1;	//Настройки занимают одну страницу (1 КБ). Вторая, 0x08010000, лежит уже за 64 КБ флеша
 	HAL_FLASH_Unlock();
 	HAL_FLASHEx_Erase(&erase,&error);
 		
@@ -4088,6 +4120,50 @@ void PVD_IRQHandler(void) {
 }
 
 
+//================================================		СТОРОЖЕВОЙ ТАЙМЕР И АВАРИЙНОЕ ОТКЛЮЧЕНИЕ		================================================//
+static volatile uint8_t watchdog_started = 0;
+
+//Запуск сторожевого таймера IWDG. Если основной цикл зависнет и перестанет вызывать
+//Watchdog_Refresh(), через ~4 с микроконтроллер перезагрузится. IWDG работает от своего
+//генератора LSI и не зависит ни от прерываний, ни от тактирования. Остановить его
+//программно нельзя, только сбросом.
+void Watchdog_Start(void) {
+	__HAL_DBGMCU_FREEZE_IWDG();		//Пока отладчик держит ядро на точке останова, сторож тоже стоит
+	IWDG->KR = 0xCCCC;						//Запуск; LSI (~40 кГц) включается автоматически
+	IWDG->KR = 0x5555;						//Разрешаем запись PR и RLR
+	IWDG->PR = IWDG_PR_PR_2;			//Делитель 64: 40 кГц / 64 = 625 Гц
+	IWDG->RLR = 2500 - 1;					//2500 тиков ≈ 4 с (LSI бывает 30–60 кГц, то есть 2,7–5,3 с)
+	for (uint32_t i = 0; i < 100000 && IWDG->SR; i++) {}	//Ждём, пока PR и RLR применятся
+	IWDG->KR = 0xAAAA;						//Перезагружаем счётчик
+	watchdog_started = 1;
+}
+
+//Сброс счётчика сторожа. До Watchdog_Start() ничего не делает.
+void Watchdog_Refresh(void) {
+	if (watchdog_started) IWDG->KR = 0xAAAA;
+}
+
+//Аварийное отключение: гасит преобразователь 170 В, аноды и пищалку.
+//Вызывается из обработчиков сбоев (HardFault и др.) и из Error_Handler(), поэтому
+//пишет прямо в регистры, без HAL. Без этого при сбое прерывание TIM4 останавливается,
+//и одна лампа продолжает гореть постоянным током вместо 1/5 времени.
+void Emergency_Shutdown(void) {
+	__disable_irq();								//Прерывание TIM4 больше не зажжёт аноды
+	HV_EN_GPIO_Port->BSRR = HV_EN_Pin;		//SHDN MAX1771 = 1: преобразователь 170 В выключен, как HV(0)
+	GPIOA->BRR = Control_anode_1_Pin | Control_anode_2_Pin | Control_anode_3_Pin
+	           | Control_anode_4_Pin | Control_anode_5_Pin | Control_anode_6_Pin;	//Все аноды и точки закрыты
+	//Пищалка: TIM2 и его DMA работают без процессора и иначе продолжили бы
+	//тянуть одну ноту или оставили бы транзистор VT12 открытым
+	TIM2->CR1 &= ~TIM_CR1_CEN;
+	TIM2->CCER = 0;
+	DMA1_Channel5->CCR &= ~DMA_CCR_EN;
+	Buzzer_GPIO_Port->BRR = Buzzer_Pin;
+	GPIOA->CRH = (GPIOA->CRH & ~(0xFUL << 28)) | (0x2UL << 28);	//PA15 (Buzzer): обычный выход с нулём вместо TIM2
+	//Сторож перезагрузит часы через ~4 с, и они сами вернутся в работу.
+	//Если сбой случился ещё до его запуска, запускаем здесь.
+	if (!watchdog_started) Watchdog_Start();
+}
+
 /* USER CODE END 4 */
 
 /**
@@ -4097,8 +4173,11 @@ void PVD_IRQHandler(void) {
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
-
+	//Сюда попадаем, если не настроилась периферия: тактирование, таймеры, АЦП, SPI, I2C.
+	//Раньше функция была пустой, и часы продолжали работать с ненастроенным железом.
+	//Теперь гасим высокое напряжение и ждём перезагрузки сторожевым таймером.
+	Emergency_Shutdown();
+	while (1) {}
   /* USER CODE END Error_Handler_Debug */
 }
 

@@ -83,7 +83,9 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+	//Сбой программы: прерывания больше не работают, и без отключения одна лампа
+	//горела бы постоянным током. Гасим 170 В и аноды; сторож перезагрузит часы.
+	Emergency_Shutdown();
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
@@ -98,7 +100,7 @@ void HardFault_Handler(void)
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */
-
+	Emergency_Shutdown();	//См. HardFault_Handler
   /* USER CODE END MemoryManagement_IRQn 0 */
   while (1)
   {
@@ -113,7 +115,7 @@ void MemManage_Handler(void)
 void BusFault_Handler(void)
 {
   /* USER CODE BEGIN BusFault_IRQn 0 */
-
+	Emergency_Shutdown();	//См. HardFault_Handler
   /* USER CODE END BusFault_IRQn 0 */
   while (1)
   {
@@ -128,7 +130,7 @@ void BusFault_Handler(void)
 void UsageFault_Handler(void)
 {
   /* USER CODE BEGIN UsageFault_IRQn 0 */
-
+	Emergency_Shutdown();	//См. HardFault_Handler
   /* USER CODE END UsageFault_IRQn 0 */
   while (1)
   {

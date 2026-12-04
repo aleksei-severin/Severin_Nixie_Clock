@@ -259,7 +259,9 @@ void HAL_TIM_MspPostInit(TIM_HandleTypeDef *htim);
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-
+void Emergency_Shutdown(void);	//Аварийно погасить 170 В, аноды и пищалку (из обработчиков сбоев)
+void Watchdog_Start(void);			//Запустить сторожевой таймер IWDG (~4 с)
+void Watchdog_Refresh(void);		//Сбросить счётчик сторожа: «программа жива»
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
