@@ -20,14 +20,15 @@ endif()
 # Отладочная информация (-g3) не попадает во флеш, поэтому есть и в Release:
 # прошивку Release можно отлаживать в VS Code.
 #
-# Debug (-Og) сейчас НЕ помещается во флеш: он на 9–10 КБ больше лимита 63 КБ.
-# Он станет пригоден после сжатия мелодий (см. README).
+# Debug (-Og) помещается во флеш: около 54 КБ из 63 (после перевода мелодий
+# в двоичный формат). Пресета для него пока нет.
 set(CMAKE_C_FLAGS_DEBUG     "-Og -g3")
 set(CMAKE_C_FLAGS_RELEASE   "-Os -g3")
 set(CMAKE_ASM_FLAGS_DEBUG   "-g3")
 set(CMAKE_ASM_FLAGS_RELEASE "-g3")
 
-# Без LTO прошивка на 1,4 КБ больше лимита, поэтому по умолчанию LTO включён.
+# LTO по умолчанию включён: код меньше и быстрее (до перевода мелодий в двоичный
+# формат без LTO прошивка не помещалась во флеш).
 option(NIXIE_LTO "Link-time optimization" ON)
 
 # ---------------------------------------------------------------------------
@@ -42,9 +43,37 @@ set(APP_SOURCES
     Src/gcc_support.c
     MyLibs/DS3231.c
     MyLibs/rtttl.c
+    MyLibs/melody.c
     MyLibs/ws2812.c
     MyLibs/HV509.c
+    Src/melodies.c          # создаётся из melodies/melodies.txt, см. ниже
 )
+
+# ---------------------------------------------------------------------------
+# Мелодии: тексты RTTTL из melodies/melodies.txt переводятся в двоичный формат
+# (Src/melodies.c, Inc/melodies.h) скриптом tools/rtttl2bin.py при каждом
+# изменении melodies.txt. Готовые файлы лежат в репозитории, поэтому без Python
+# проект тоже собирается, только правки melodies.txt в прошивку не попадут.
+# ---------------------------------------------------------------------------
+set(MELODIES_TXT ${CMAKE_CURRENT_SOURCE_DIR}/melodies/melodies.txt)
+set(MELODIES_C   ${CMAKE_CURRENT_SOURCE_DIR}/Src/melodies.c)
+set(MELODIES_H   ${CMAKE_CURRENT_SOURCE_DIR}/Inc/melodies.h)
+set(RTTTL2BIN    ${CMAKE_CURRENT_SOURCE_DIR}/tools/rtttl2bin.py)
+set(NOTES_H      ${CMAKE_CURRENT_SOURCE_DIR}/MyLibs/notes.h)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_custom_command(
+        OUTPUT  ${MELODIES_C} ${MELODIES_H}
+        COMMAND Python3::Interpreter ${RTTTL2BIN} ${MELODIES_TXT} ${NOTES_H} ${MELODIES_C} ${MELODIES_H}
+        DEPENDS ${MELODIES_TXT} ${RTTTL2BIN} ${NOTES_H}
+        COMMENT "Мелодии: melodies/melodies.txt -> Src/melodies.c"
+        VERBATIM
+    )
+else()
+    message(WARNING "Python 3 не найден: мелодии берутся из готового Src/melodies.c, "
+                    "правки melodies/melodies.txt в прошивку не попадут")
+endif()
 
 set(HAL_DIR Drivers/STM32F1xx_HAL_Driver/Src)
 set(HAL_SOURCES
