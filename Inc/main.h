@@ -1,0 +1,308 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.h
+  * @brief          : Header for main.c file.
+  *                   This file contains the common defines of the application.
+  ******************************************************************************
+  * @attention
+  *
+  * <h2><center>&copy; Copyright (c) 2019 STMicroelectronics.
+  * All rights reserved.</center></h2>
+  *
+  * This software component is licensed by ST under Ultimate Liberty license
+  * SLA0044, the "License"; You may not use this file except in compliance with
+  * the License. You may obtain a copy of the License at:
+  *                             www.st.com/SLA0044
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+
+/* Define to prevent recursive inclusion -------------------------------------*/
+#ifndef __MAIN_H
+#define __MAIN_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Includes ------------------------------------------------------------------*/
+#include "stm32f1xx_hal.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "stm32f1xx_hal_flash.h"
+	
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include <stdbool.h>
+
+/* USER CODE END Includes */
+
+/* Exported types ------------------------------------------------------------*/
+/* USER CODE BEGIN ET */
+//================================================        СИСТЕМНОЕ          ================================================//
+#define htim4InitPeriod				70//125//30
+#define htim4InitPrescaler		71//35//54//48
+#define APB1_Timer_Clock_Hz 	72000000
+#define takts4mc							(APB1_Timer_Clock_Hz/htim4InitPeriod/htim4InitPrescaler/1000) 	//18
+//================================================        УРОВНИ МЕНЮ        ================================================//
+enum {	
+	BROWSING = 0,
+	SETTINGS = 1,
+	
+	TIME, DATE, YEAR, SETS1, SETS2, SETS3, SETS4, SETS5, SETS6, SETS7, SETS8, SETS9,
+	
+	A0_TIME, A0_MELODY, A0_VOLUME, A0_DURATION, A0_REPEATS, A0_INTERVAL,
+	
+	A1_TIME, A1_MELODY, A1_VOLUME, A1_DURATION, A1_REPEATS, A1_INTERVAL,
+
+	TIMER	
+};
+
+//================================================   		     МЕЛОДИИ     		   ================================================//
+#define	SONG_TAP						0
+#define	SONG_FIRST_START		1
+#define	SONG_ERROR					2
+#define	SONG_NEXT_PARAM			3
+#define	SONG_SAVE						4
+#define	SONG_EXIT						5
+#define	SONG_A_ON						6
+#define	SONG_A_OFF					7
+#define	SONG_A_RESET				8
+#define	SONG_GOTO_SETTINGS 	9
+#define	SONG_GOTO_ALARM			10
+#define	SONG_GOTO_TIMER			11
+
+//================================================        ПАРАМЕТРЫ КНОПОК        ================================================//
+#define LEFT 					0		//Направление сдвига
+#define RIGHT					1		//Направление сдвига
+#define	IN_CENTER			2		//Направление сдвига
+#define	FROM_CENTER		3		//Направление сдвига
+
+#define STOP					0		//Скорость кликов равна нулю
+#define SLOW					1		//Медленная скорость кликов
+#define FAST					2		//Высокая скорость кликов
+#define TURBO					3		//Очень высокая скорость кликов
+
+#define L_BUTTON			0		//Левая кнопка
+#define R_BUTTON			1		//Правая кнопка
+
+#define NO_PRESS			0		//Необработанное нажатие отсутствует
+#define SHORT_PRESS		1		//Короткое нажатие
+#define LONG_PRESS		2		//Длительное нажатие
+#define ROTATE				5		//Нажатие с вращением
+#define PROCESS_PRESS	6		//Нажатие в обработке
+
+#define RATTLING					85*takts4mc	//время дребезга кнопки
+#define LONG_PRESS_DELAY	1650*takts4mc	//значение длительного нажатия
+
+#define CLICK_PERIOD	300*takts4mc		//Максимальный период для определения скорости кликов, мс
+#define CLICK_TURBO		150*takts4mc		//Период кликов на скорости турбо, мс
+#define CLICK_FAST		15*takts4mc			//Период кликов на высокой скорости, мс
+
+#define TIME_OUT			0					//Время задержки вышло
+#define TIME_SETS			(takts4mc*25000)		//задержка перед выходом из режима настройки
+#define TIME_WATCH		(TIME_SETS - takts4mc*20000)			//задержка перед выходом из режима просмотра
+#define TIME_NoTouch	(TIME_SETS - takts4mc*700)			//задержка перед воспроизведением мелодии в режиме настройки
+
+#define TIMER_START		-1		//Если timer_melody_counter равен TIMER_START, то мелодия доджна начать играть
+#define TIMER_STOP		-2		//Если timer_melody_counter равен TIMER_STOP, то мелодия доджна остановиться
+
+//define CHG_TIME			(takts4mc*550)	//Время для смены меню со сдвигом, в мс
+
+//================================================        УРОВНИ АЦП        ================================================//
+#define ADC_MAX 			2000 	//(3200 при прямом освещении)
+#define ADC_MIN 			200		//(70 если закрыть датчик совсем)
+#define ADC_BUF				50		//количество значений в буфере фильтрации
+
+//================================================        ПАРАМЕТРЫ СВЕТОДИОДОВ        ================================================//
+#define hsv_value_max		0.95
+#define hsv_value_min		0.01
+#define delay_hue_min		7			// минимальный период радуги 4 с
+
+#define COLOR_A0				120		//Зеленый
+#define COLOR_A1				240		//Синий
+#define COLOR_TIMER			0			//КРАСНЫЙ
+//#define delay_hue_max		100000		// максимальный период радуги 5 минут
+
+//================================================       ЛАМПЫ       ***********************************/
+#define LAMPS_NUMBER 	5			//Количество ламп в дисплее (разделительные точки 0 и 1 лампы)
+
+#define X							99 		//Не изменять состояние точки (для функции Dots_State(uint8_t d_top, uint8_t d_bottom, uint8_t d1, uint8_t d2, uint8_t d3, uint8_t d4))
+
+enum {
+	IN8,
+	IN12,
+	IN14,
+	IN16,
+	IN18,
+	NEON_DOT
+};
+
+//================================================        УРОВНИ ЯРКОСТИ ЛАМП				================================================//
+#define BRG_MAX				30
+#define BRG_MIN				4
+#define BRG_START 		BRG_MAX
+
+//================================================        ЭФФЕКТЫ СМЕНЫ ЦИФР       ================================================//
+#define E_OFF					0
+#define E_POISONING		1
+#define E_OVERLAY			2
+#define E_SMOOTH			3
+
+#define E_DELAY				(700*takts4mc)/LAMPS_NUMBER	
+
+//================================================        РАЗНОЕ        ================================================//
+//#define MAX_FLASH_TIME	5000
+#define OVERHEAT				59				//Температура перегрева, при которой происходит отключение преобразователя и запускается сигнал тревоги
+#define OVERHEAT_MELODY	1					//Мелодия тревоги при перегреве
+/* USER CODE END Includes */
+
+/* Exported types ------------------------------------------------------------*/
+/* USER CODE BEGIN ET */
+
+//================================================        ТИП ДАННЫХ "ЛАМПА"        ================================================//
+typedef struct  {
+	volatile uint8_t Model;       		/*!< Specifies the model of lamp. IN-14, IN-8-2, IN-16, ... */
+
+	volatile	GPIO_TypeDef* A_Port;		/*!< Specifies anode control GPIO port for the selected lamp. */
+
+	volatile	uint16_t	A_Pin;				/*!< Specifies anode control pin for the selected lamp. */
+
+	volatile	int8_t Change;					//Changing number status (-1 - обработка заблокирована 0-обработан, 1-обрабатывается, 2 - должен быть обработан)
+
+	volatile  uint8_t E_Type;      		/*!< Specifies the operating E for the selected lamp. */
+	volatile	uint16_t E_Delay;
+
+	volatile	bool Dot1_State;			/*!< Specifies is left dot active or not for the selected lamp. */
+	volatile	bool Dot2_State;			/*!< Specifies is right dot active or not for the selected lamp. */
+
+//	volatile	uint8_t BRG_Dot1_Set;		/*Left dot for set*/
+//	volatile	uint8_t BRG_Dot2_Set;		/*Right dot for set*/
+	volatile	uint8_t BRG;	
+	volatile 	uint8_t BRG_Subtraction;	
+	volatile	uint8_t BRG_Prew;	
+	volatile	uint16_t BRG_Counter;				//the counter for calculating the dynamic display period  for the selected lamp.
+
+	uint8_t Num;						/*!< Specifies is current showing Num for the selected lamp.
+											This parameter can be a value from  0 to 9. Everything more than 9 - off lamp. */
+	uint8_t Num2;						/*!< Specifies is backgroung showing Num for the selected lamp.
+											This parameter can be a value from  0 to 9. Everything more than 9 - off lamp. */
+	uint8_t Num_Prew;				/*!< Specifies is prewious showing Num for the selected lamp.
+											This parameter can be a value from  0 to 9. Everything more than 9 - off lamp. */								
+	uint8_t Num_Set;				/*Num for set*/
+	
+} Lamp_TypeDef;	
+
+//================================================        ТИП ДАННЫХ "ДИСПЛЕЙ"        ================================================//
+typedef struct	{
+	float v_all;						//Яркость светодиодов
+	float rand_v_all;				//Рандомная яркость светодиодов
+	float h_all;						//Цвет светодиодов
+	float rand_h_all;				//Рандомнаый цвет светодиодов
+	
+	float LEDS_max;
+	float LEDS_min;
+	
+	uint32_t rand_duration;	//Задержка для шума
+	uint32_t rand_delay;		//Задержка между шумами
+	uint8_t effect_noise;		//значение шума эффектов
+	uint8_t rand_noise;			//номер текущего эффекта шума
+	uint8_t rand_brg;				//яркость для шума
+	uint8_t rand_lamp;			//текущий номер индикатора
+	uint8_t rand_num;				//номер рандомного индикатора
+	uint8_t rand_effect;		//рандомный номер эффекта
+	uint8_t rand_flashing;	//Рандомное значение для мерцания
+	
+	uint8_t menu;						//Menu for showing
+	uint8_t state;					//0 - browsing, 1 - settings, smth else - in process
+	uint8_t chg_menu; 			//требуемое меню отображения
+	
+	uint8_t id;							//номер текущей лампы, находящейся в обработке
+	Lamp_TypeDef Lamp[LAMPS_NUMBER];	
+	uint8_t brg_all;				//общая яркость для всех ламп
+	
+	//uint8_t chg_direction;	//Направление смены значения со сдвигом. 0-влево, 1-вправо
+	//uint32_t chg_counter;		//системный счетчик задержки смены значения со сдвигом
+	//uint32_t chg_delay; 		//Задержка смены значения со сдвигом. (мс)
+	//uint16_t data1; 				//XX:xx
+	//uint16_t data2; 				//xx:XX
+	
+	uint32_t counter_1s; 		//Счетчик общего назначения, takts4mc (18) тактов на одну мс
+
+} Display_TypeDef;
+
+/* USER CODE END ET */
+
+/* Exported constants --------------------------------------------------------*/
+/* USER CODE BEGIN EC */
+/* USER CODE END EC */
+
+/* Exported macro ------------------------------------------------------------*/
+/* USER CODE BEGIN EM */
+
+/***********************************        МАКРОСЫ        ***********************************/
+// Enable/disable HV converter macros. 
+// state != 0 allows the operation of the HV converter
+// state = 0 	blocks the operation of the HV converter
+#define HV(state)				HAL_GPIO_WritePin(HV_EN_GPIO_Port, HV_EN_Pin, ((state) ? GPIO_PIN_RESET : GPIO_PIN_SET));
+
+#define RAINBOW_PERIOD(r_period) 	(r_period==0 ? 0 : (takts4mc * delay_hue_min * (10-r_period) * (10-r_period)))
+/* USER CODE END EM */
+
+void HAL_TIM_MspPostInit(TIM_HandleTypeDef *htim);
+
+/* Exported functions prototypes ---------------------------------------------*/
+void Error_Handler(void);
+
+/* USER CODE BEGIN EFP */
+
+/* USER CODE END EFP */
+
+/* Private defines -----------------------------------------------------------*/
+#define Button_1_Pin GPIO_PIN_0
+#define Button_1_GPIO_Port GPIOA
+#define Button_2_Pin GPIO_PIN_1
+#define Button_2_GPIO_Port GPIOA
+#define Control_anode_5_Pin GPIO_PIN_2
+#define Control_anode_5_GPIO_Port GPIOA
+#define Control_anode_4_Pin GPIO_PIN_3
+#define Control_anode_4_GPIO_Port GPIOA
+#define Control_anode_2_Pin GPIO_PIN_4
+#define Control_anode_2_GPIO_Port GPIOA
+#define Control_anode_6_Pin GPIO_PIN_5
+#define Control_anode_6_GPIO_Port GPIOA
+#define Control_anode_3_Pin GPIO_PIN_6
+#define Control_anode_3_GPIO_Port GPIOA
+#define Control_anode_1_Pin GPIO_PIN_7
+#define Control_anode_1_GPIO_Port GPIOA
+#define WS2812B_Pin GPIO_PIN_0
+#define WS2812B_GPIO_Port GPIOB
+#define Light_sensor_Pin GPIO_PIN_1
+#define Light_sensor_GPIO_Port GPIOB
+#define HV_EN_Pin GPIO_PIN_10
+#define HV_EN_GPIO_Port GPIOB
+#define SPI2_LE_Pin GPIO_PIN_12
+#define SPI2_LE_GPIO_Port GPIOB
+#define SWDIO_Pin GPIO_PIN_13
+#define SWDIO_GPIO_Port GPIOA
+#define SWCLK_Pin GPIO_PIN_14
+#define SWCLK_GPIO_Port GPIOA
+#define Buzzer_Pin GPIO_PIN_15
+#define Buzzer_GPIO_Port GPIOA
+#define DS3231_RST_Pin GPIO_PIN_6
+#define DS3231_RST_GPIO_Port GPIOB
+/* USER CODE BEGIN Private defines */
+
+/* USER CODE END Private defines */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __MAIN_H */
+
+/************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/

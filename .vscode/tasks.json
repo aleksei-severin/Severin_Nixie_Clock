@@ -1,0 +1,145 @@
+{
+    // Задачи: Ctrl+Shift+B — сборка; остальные — Ctrl+Shift+P → "Tasks: Run Task".
+    // Кнопки «Собрать» и «Прошить» в строке состояния внизу показывает расширение
+    // Tasks (actboy168.tasks), настройки кнопок — в "options.statusbar".
+    "version": "2.0.0",
+    "inputs": [
+        {
+            "id": "uartPort",
+            "type": "promptString",
+            "description": "Порт USB-UART переходника (Windows: COM3, Linux: /dev/ttyUSB0, macOS: /dev/tty.usbserial-XXXX)",
+            "default": "COM3"
+        }
+    ],
+    "tasks": [
+        {
+            "label": "CMake: конфигурация",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--preset", "release"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Сборка",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "--preset", "release"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": {
+                    "label": "$(tools) Собрать",
+                    "detail": "Собрать прошивку (Ctrl+Shift+B)",
+                    "running": { "label": "$(sync~spin) Сборка…" }
+                }
+            },
+            "dependsOn": "CMake: конфигурация",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Пересобрать с нуля",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "--preset", "release", "--clean-first"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "dependsOn": "CMake: конфигурация",
+            "group": "build",
+            "problemMatcher": "$gcc"
+        },
+        {
+            // Основной способ: ST-Link (USB) → SWD (разъём X2).
+            // Стираются только страницы, занятые прошивкой: настройки часов (0x0800FC00) сохраняются.
+            // "set CPUTAPID 0" — чтобы OpenOCD не ругался на клоны STM32 (CKS32, APM32 и т.п.).
+            "label": "Прошить: ST-Link (OpenOCD)",
+            "type": "process",
+            "command": "openocd",
+            "args": [
+                "-f", "interface/stlink.cfg",
+                "-c", "set CPUTAPID 0",
+                "-f", "target/stm32f1x.cfg",
+                "-c", "program build/release/Nixie_Clock_V3.9.elf verify reset exit"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": {
+                    "label": "$(zap) Прошить",
+                    "detail": "Собрать и прошить через ST-Link (OpenOCD)",
+                    "running": { "label": "$(sync~spin) Прошивка…" }
+                }
+            },
+            "dependsOn": "Сборка",
+            "problemMatcher": []
+        },
+        {
+            // Альтернатива, если установлен STM32CubeProgrammer (или STM32CubeCLT) от ST.
+            "label": "Прошить: ST-Link (STM32CubeProgrammer)",
+            "type": "process",
+            "command": "STM32_Programmer_CLI",
+            "args": ["-c", "port=SWD", "-w", "build/release/Nixie_Clock_V3.9.hex", "-v", "-rst"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "dependsOn": "Сборка",
+            "problemMatcher": []
+        },
+        {
+            // Встроенный загрузчик STM32 через USART1 (PA9 = TX, PA10 = RX) и любой USB-UART переходник.
+            // Перед запуском: BOOT0 соединить с 3,3 В и нажать сброс / передёрнуть питание. Подробности — в README.
+            // -S задаёт адрес явно: stm32flash 0.6+ стирает только нужные страницы, настройки сохраняются.
+            "label": "Прошить: USB-UART (stm32flash)",
+            "type": "process",
+            "command": "stm32flash",
+            "args": ["-w", "build/release/Nixie_Clock_V3.9.bin", "-S", "0x08000000", "-v", "-g", "0x08000000", "${input:uartPort}"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "dependsOn": "Сборка",
+            "problemMatcher": []
+        },
+        {
+            // Без кнопки: программный сброс заставляет прошивку сбросить настройки
+            // и записать время сборки в DS3231 (см. README), случайный клик ни к чему.
+            "label": "Перезапустить часы (ST-Link)",
+            "type": "process",
+            "command": "openocd",
+            "args": [
+                "-f", "interface/stlink.cfg",
+                "-c", "set CPUTAPID 0",
+                "-f", "target/stm32f1x.cfg",
+                "-c", "init; reset run; exit"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "problemMatcher": []
+        },
+        {
+            // ВНИМАНИЕ: стирает весь флеш, включая настройки часов. Нужна редко
+            // (например, если чип защищён от чтения или прошивка совсем не отвечает).
+            "label": "Стереть весь чип, включая настройки (ST-Link)",
+            "type": "process",
+            "command": "openocd",
+            "args": [
+                "-f", "interface/stlink.cfg",
+                "-c", "set CPUTAPID 0",
+                "-f", "target/stm32f1x.cfg",
+                "-c", "init; reset halt; stm32f1x mass_erase 0; exit"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "statusbar": { "hide": true }
+            },
+            "problemMatcher": []
+        }
+    ]
+}

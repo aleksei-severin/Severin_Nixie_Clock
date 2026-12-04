@@ -1,0 +1,34 @@
+{
+    // Отладка через ST-Link (SWD) с расширением Cortex-Debug. Запуск: F5.
+    // Осторожно: на точке останова прерывание TIM4 стоит, а преобразователь 170 В работает,
+    // поэтому одна лампа горит постоянно. Не оставляйте часы на паузе надолго.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Отладка: ST-Link (OpenOCD)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/release/Nixie_Clock_V3.9.elf",
+            "openOCDPreConfigLaunchCommands": ["set CPUTAPID 0"],
+            "configFiles": ["interface/stlink.cfg", "target/stm32f1x.cfg"],
+            "svdFile": "${workspaceFolder}/svd/STM32F103xx.svd",
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Сборка",
+            "showDevDebugOutput": "none"
+        },
+        {
+            "name": "Подключиться к работающим часам (без прошивки)",
+            "type": "cortex-debug",
+            "request": "attach",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/release/Nixie_Clock_V3.9.elf",
+            "openOCDPreConfigLaunchCommands": ["set CPUTAPID 0"],
+            "configFiles": ["interface/stlink.cfg", "target/stm32f1x.cfg"],
+            "svdFile": "${workspaceFolder}/svd/STM32F103xx.svd",
+            "showDevDebugOutput": "none"
+        }
+    ]
+}

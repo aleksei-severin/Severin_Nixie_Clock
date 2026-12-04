@@ -1,0 +1,20 @@
+{
+    // CMake берёт настройки из CMakePresets.json
+    "cmake.useCMakePresets": "always",
+    "cmake.configureOnOpen": true,
+
+    // Подсветка и переходы по коду берут пути и макросы из CMake
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+
+    // Исходники переведены из windows-1251 в UTF-8
+    "files.encoding": "utf8",
+    "files.associations": { "*.h": "c" },
+
+    // Если тулчейн или OpenOCD не в PATH, раскомментируйте и укажите свои пути:
+    // "cortex-debug.armToolchainPath": "C:/Program Files (x86)/Arm GNU Toolchain arm-none-eabi/13.3 rel1/bin",
+    // "cortex-debug.openocdPath": "C:/Tools/xpack-openocd/bin/openocd.exe",
+
+    "cortex-debug.variableUseNaturalFormat": true,
+
+    "files.exclude": { "build": true }
+}

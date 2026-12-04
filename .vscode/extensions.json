@@ -1,0 +1,9 @@
+{
+    // VS Code предложит поставить эти расширения при первом открытии папки
+    "recommendations": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "marus25.cortex-debug",
+        "actboy168.tasks"
+    ]
+}
