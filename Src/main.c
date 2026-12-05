@@ -396,6 +396,8 @@ int main(void)
   HAL_Delay(10);	
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
+	//Плеер: TIM2 и DMA под синтез синуса (SOUND_SINE в rtttl.h). До первого Play_Music()
+	rtttl_init();
 	HAL_ADC_Start(&hadc1);
 
 	FLASH_Init();
