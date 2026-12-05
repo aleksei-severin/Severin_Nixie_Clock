@@ -33,20 +33,9 @@ void fillBufferWhite(void);
 //void TIMx_DMA_IRQHandler(void);
 
 
-typedef struct {
-    double r;       // a fraction between 0 and 1
-    double g;       // a fraction between 0 and 1
-    double b;       // a fraction between 0 and 1
-} rgb;
-
-typedef struct {
-    double h;       // angle in degrees
-    double s;       // a fraction between 0 and 1
-    double v;       // a fraction between 0 and 1
-} hsv;
-
-hsv rgb2hsv(rgb in);
-rgb hsv2rgb(hsv in);
+//Оттенок h (0..360°, полная насыщенность) и яркость v (0..1) -> R, G, B (0..255).
+//Целочисленный расчёт; прежние структуры rgb/hsv и hsv2rgb()/rgb2hsv() были на double.
+void hsv_to_rgb(uint16_t h, float v, uint8_t *r, uint8_t *g, uint8_t *b);
 
 /*
 typedef struct RgbColor

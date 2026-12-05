@@ -97,6 +97,7 @@ void Show_Menu(int8_t dir);
 
 void Chg_BRG_All(uint8_t);
 void Lamps_BRG_Normal(void);
+void Tick_1ms_Enable(void);
 void Chg_Effect_All(uint8_t effect);
 void Effect_Request(void);
 void Display_Switch(uint8_t menu, uint8_t state);
@@ -105,6 +106,8 @@ void Effect_Noise_Off(void);
 
 uint8_t Anode_Set(uint8_t num);
 void Anode_Reset(void);
+void Dots_Tick(void);
+static inline void Pin_Toggle(GPIO_TypeDef *port, uint16_t pin);
 void Catode_Set(uint8_t Num, uint8_t Num2);
 void Catode_Clear(void);
 void Set_HV509(uint8_t n);
@@ -286,8 +289,6 @@ volatile ButtonArray_TypeDef A;		//структура для кнопок
 
 //================================================ 	LEDS & ADC ================================================//
 extern uint16_t LEDbuffer[LED_BUFFER_SIZE];
-hsv led_hsv[LED_NUMBER];
-rgb led_rgb[LED_NUMBER];
 //volatile double  hue = 0.0;
 //volatile double  hue_menu = 0.0;
 volatile uint32_t delay_hue_user = 0; 	//период радуги, заданный пользователем
@@ -429,7 +430,9 @@ int main(void)
 	Buttons_Reset();
 
 	//Индикация запущена — лампы загораются (170 В включено заранее, сразу после MX_TIM4_Init).
-	//Раньше перед ним стоял ещё и HAL_TIM_Base_Start(): TIM4 запускался дважды
+	//Раньше перед ним стоял ещё и HAL_TIM_Base_Start(): TIM4 запускался дважды.
+	//Вместе с ней — работа раз в 1 мс из SysTick: кнопки, яркость ламп, эффекты
+	Tick_1ms_Enable();
 	HAL_TIM_Base_Start_IT(&htim4);
 
 	//---- Дальше — уже при горящих лампах
@@ -1800,7 +1803,9 @@ void Effect_Noise(void){
 					//получаем длительность текущего эффекта шума: 0,2 с + случайные 0..1,6 с + 2 с / уровень шума.
 					//Раньше случайная часть считалась как random%(4000*takts4mc), но random всегда меньше
 					//1000, поэтому она давала не больше 1000 тиков — 0,07 с, и всплески были почти одинаковыми
-					D.rand_duration = (uint32_t)random * 16 / 10 * takts4mc + 200*takts4mc + 2000*takts4mc/D.effect_noise;
+					//(в мс: Effect_Noise() вызывается раз в 1 мс из Tick_1ms; делители в ветках ниже
+					//тоже пересчитаны из тиков TIM4 в мс через takts4mc)
+					D.rand_duration = (uint32_t)random * 16 / 10 + 200 + 2000/D.effect_noise;
 					//получаем номер текущего эффекта шума 0-100
 					D.rand_noise = random % 100;
 					//получаем текущую яркость
@@ -1847,7 +1852,7 @@ void Effect_Noise(void){
 					
 					//Вывести рандомную цифру нижним слоем на все индикаторы					
 					if(D.rand_noise > 29 && D.rand_noise < 42){
-						if ((D.rand_duration/900)%(random % 3 + 1) == 0)
+						if ((D.rand_duration/(900/takts4mc))%(random % 3 + 1) == 0)
 							for(uint8_t i=1; i<LAMPS_NUMBER;i++) 
 								D.Lamp[i].Num2 = D.rand_num;
 						else 
@@ -1857,20 +1862,20 @@ void Effect_Noise(void){
 					
 					//Вывести шум на рандомный индикатор
 					if(D.rand_noise > 39 && D.rand_noise < 60){
-						if ((D.rand_duration/900)%(random % 6 + 1) == 0)
+						if ((D.rand_duration/(900/takts4mc))%(random % 6 + 1) == 0)
 							D.Lamp[D.rand_lamp].Num2 = X;
 						else D.Lamp[D.rand_lamp].Num2 = random % 10;
 					}
 					
 					//Изменить яркость рандомного индикатора	
 					if(D.rand_noise > 55 && D.rand_noise < 73){
-						if ((D.rand_duration/(800*(random % 4 + 1)))%(random % 2 + 1) == 0)
+						if ((D.rand_duration/((800/takts4mc)*(random % 4 + 1)))%(random % 2 + 1) == 0)
 							D.Lamp[D.rand_lamp].BRG = D.rand_brg/(random % 4 + 1);
 						else D.Lamp[D.rand_lamp].BRG = D.brg_all;
 					} 
 					//Вывести Рандомную цифру на зашумленную рандомную лампу
 					if(D.rand_noise > 67 && D.rand_noise < 83){
-						if ((D.rand_duration/(1000*(random % 4 + 1)))%(random % 2 + 1) == 0)
+						if ((D.rand_duration/((1000/takts4mc)*(random % 4 + 1)))%(random % 2 + 1) == 0)
 								D.Lamp[random % 4 + 1].Num2 = D.rand_num;
 						else 
 							for(uint8_t i=1; i<LAMPS_NUMBER;i++)
@@ -1878,11 +1883,11 @@ void Effect_Noise(void){
 					}
 					//Изменить яркость всех индикаторов	
 					if(D.rand_noise > 79 && D.rand_noise < 92){
-						if ((D.rand_duration/900)%(random % 3 + 1) == 0){
+						if ((D.rand_duration/(900/takts4mc))%(random % 3 + 1) == 0){
 							//HV(DS3231.MSB_temp < OVERHEAT ? 1 : 0);
 							Chg_BRG_All(random % BRG_MAX);
 							//Изменяем яркость светодиодов
-							if(D.rand_noise > 84 && D.rand_noise < 88) D.v_noise = (0.4/(random%4+1)+0.6);
+							if(D.rand_noise > 84 && D.rand_noise < 88) D.v_noise = (0.4f/(random%4+1)+0.6f);
 						//D.h_all = (random%360);
 						} else {
 							//HV(0);
@@ -1893,7 +1898,7 @@ void Effect_Noise(void){
 					}
 					//Вывести шум на фоне ламп
 					if(D.rand_noise > 87 && D.rand_noise < 100){
-						if ((D.rand_duration/900)%(random % 8 + 1) == 0)
+						if ((D.rand_duration/(900/takts4mc))%(random % 8 + 1) == 0)
 							for(uint8_t i=1; i<LAMPS_NUMBER;i++)
 								D.Lamp[i].Num2 = random % 10;
 						else 
@@ -1910,7 +1915,7 @@ void Effect_Noise(void){
 						//Расчитываем новое время задержки до следующего всплеска: 0,5 с + случайные 0..1,2 с.
 						//Раньше было random%(1200*takts4mc) — та же ошибка, что с длительностью: random меньше
 						//1000, и случайная часть давала не больше 0,07 с, всплески шли почти подряд
-						D.rand_delay = (uint32_t)random * 12 / 10 * takts4mc + 500*takts4mc;
+						D.rand_delay = (uint32_t)random * 12 / 10 + 500;		//мс
 						//D.state = D.chg_status;
 						//Возвращаем исходные параметры дисплея
 						for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
@@ -1971,7 +1976,7 @@ void Display_Switch(uint8_t menu, uint8_t state) {
 
 void Display_Init(void) {
 	D.brg_all = BRG_START;
-	D.id = 0;
+	D.id = 1;			//Цикл индикации — только цифры 1..4 (точки отдельно, Dots_Tick)
 	D.v_noise = 1.0f;			//Подсветка без приглушения шумом
 	D.effect_off_mask = 0;
 
@@ -2027,9 +2032,11 @@ void TIM4_IRQHandler(void){
   /* USER CODE BEGIN TIM4_IRQn 0 */
 	static volatile uint32_t counter_hue = 0;
   /* USER CODE END TIM4_IRQn 0 */
-  HAL_TIM_IRQHandler(&htim4);
-  /* USER CODE BEGIN TIM4_IRQn 1 */	
-	
+	//Сбрасываем флаг прерывания напрямую (UIF сбрасывается записью нуля). Раньше здесь был
+	//HAL_TIM_IRQHandler: он проверял все флаги таймера и вызывал пустые обработчики
+	TIM4->SR = ~TIM_SR_UIF;
+  /* USER CODE BEGIN TIM4_IRQn 1 */
+
 	//Счетчики на случай фонового воспроизведения мелодии (симуляция таймера для rtttl)
 	if(Alarm[0].fake_play_counter) Alarm[0].fake_play_counter--;
 	if(Alarm[1].fake_play_counter) Alarm[1].fake_play_counter--;
@@ -2045,11 +2052,8 @@ void TIM4_IRQHandler(void){
 	//Счетчик общего назначения, переполнение раз в 1 секунду
 	D.counter_1s = (D.counter_1s == 0 ? takts4mc*1000 : D.counter_1s-1);
 
-	Buttons_Check();
-	
-	//for check any encoder action
-	if(A.any_action_counter) A.any_action_counter--;
-	
+	//Опрос кнопок и счётчик A.any_action_counter перенесены в Tick_1ms()
+
 	//инкрментируем значение hue, если S.rainbow_period не ноль (настраиваем период)
 	if(S.rainbow_period != 0)	{
 		if(counter_hue < delay_hue_user)	counter_hue++;
@@ -2059,15 +2063,71 @@ void TIM4_IRQHandler(void){
 		}
 	}
 	
-	//Счетчик плавного нарастания яркости
-	if(hsv_v_increase < hsv_value_max) hsv_v_increase += 0.000025;
-	
+	//Счетчик плавного нарастания яркости — в Tick_1ms()
+
 	Dynamic_Indication();
-	
+
 
 //	Display_Change();
-	
+
   /* USER CODE END TIM4_IRQn 1 */
+}
+
+//================================================		РАБОТА РАЗ В 1 МС		================================================//
+//Раньше всё это выполнялось в прерывании TIM4 в каждом тике — 14 тысяч раз в секунду, хотя
+//кнопкам и эффектам хватает 1 кГц. Теперь Tick_1ms() вызывается из SysTick_Handler раз в
+//миллисекунду, а прерывание TIM4 только выводит лампы. У SysTick и TIM4 одинаковый приоритет,
+//они не прерывают друг друга, поэтому для основного цикла это по-прежнему «сторона
+//прерывания» (владение полями — см. Display_TypeDef в main.h).
+
+//Яркость ламп, эффект шума и мигание курсора в настройках
+static void Display_Effects_1ms(void){
+	//Обычная яркость ламп; шум и мигание курсора ниже меняют её поверх
+	Lamps_BRG_Normal();
+
+	if (D.state == BROWSING) {
+		//Применяем эффект шума, если нужно
+		if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9f) Effect_Noise();
+		else Effect_Noise_Off();
+	//Если в режиме настройки - мигаем курсором
+	} else if (D.state == SETTINGS) {
+		Effect_Noise_Off();
+		//В этом случае все лампы горят на полную яркость
+		if((D.counter_1s/takts4mc)%500 > 200)
+			Chg_BRG_All(D.brg_all);
+		else {
+			//В этих случаях притухают две лампы
+			if ((D.menu>=SETS1 && D.menu<=SETS9) || (D.menu>=A0_MELODY && D.menu<=A0_INTERVAL) || (D.menu>=A1_MELODY && D.menu<=A1_INTERVAL)){
+				D.Lamp[1].BRG = D.brg_all;
+				//D.Lamp[2].BRG = D.brg_all*2/3;
+				D.Lamp[3].BRG = D.menu==SETS9 ? BRG_min/2 : D.brg_all/2;
+				D.Lamp[4].BRG = D.menu==SETS9 ? BRG_max/2 : D.brg_all/2;
+			//В этих случаях притухают все лампы
+			}	else Chg_BRG_All(D.brg_all/2);
+		}
+	} else {
+		Effect_Noise_Off();
+	}
+}
+
+static volatile uint8_t tick_1ms_enabled = 0;		//Включается вместе с индикацией, см. main()
+
+void Tick_1ms(void){
+	if (!tick_1ms_enabled) return;
+
+	Buttons_Check();
+
+	//Счётчик времени с последнего действия, мс
+	if(A.any_action_counter) A.any_action_counter--;
+
+	//Плавное нарастание яркости подсветки (раньше по 0.000025 в каждом тике TIM4, в double)
+	if(hsv_v_increase < hsv_value_max) hsv_v_increase += hsv_v_step;
+
+	Display_Effects_1ms();
+}
+
+void Tick_1ms_Enable(void){
+	tick_1ms_enabled = 1;
 }
 
 
@@ -2078,16 +2138,15 @@ void Dynamic_Indication(void){
 //	else D.Lamp[3].Num2 = 11;
 //	if(D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew) D.Lamp[D.id].Change = 1;
 
-	//Обычная яркость ламп; шум и мигание курсора ниже меняют её поверх
-	Lamps_BRG_Normal();
+	//Яркость ламп, шум и мигание курсора считает Tick_1ms() раз в миллисекунду;
+	//здесь, в каждом тике, — только анимация эффектов текущей лампы и вывод
+
+	//Разделительные точки — независимо от цифр, см. Dots_Tick()
+	Dots_Tick();
 
 	//Если не находимся в режиме настройки
   if (D.state == BROWSING/*D.chg_counter == 0*/) {
-		
-		//Применяем эффект шума, если нужно
-		if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9) Effect_Noise();
-		else Effect_Noise_Off();
-		
+
 			switch (D.Lamp[D.id].E_Type)	{
 				case E_OFF:	{		//OK
 					D.Lamp[D.id].Change = 0;
@@ -2183,29 +2242,14 @@ void Dynamic_Indication(void){
 		//}
 	//Если все-таки в режиме настройки - начинаем мигать курсором
 	} else if (D.state == SETTINGS){
-		Effect_Noise_Off();
 		D.Lamp[D.id].Change = 0;
 		D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
 		D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
 		//if the value has changed, set previous counter in zero.
 		D.Lamp[D.id].BRG_Prew = 0;
-		
-		//В этом случае все лампы горят на полную яркость
-		if((D.counter_1s/takts4mc)%500 > 200) 
-			Chg_BRG_All(D.brg_all);
-		else {
-			//В этих случаях притухают две лампы
-			if ((D.menu>=SETS1 && D.menu<=SETS9) || (D.menu>=A0_MELODY && D.menu<=A0_INTERVAL) || (D.menu>=A1_MELODY && D.menu<=A1_INTERVAL)){
-				D.Lamp[1].BRG = D.brg_all;
-				//D.Lamp[2].BRG = D.brg_all*2/3;
-				D.Lamp[3].BRG = D.menu==SETS9 ? BRG_min/2 : D.brg_all/2;
-				D.Lamp[4].BRG = D.menu==SETS9 ? BRG_max/2 : D.brg_all/2;
-			//В этих случаях притухают все лампы
-			}	else Chg_BRG_All(D.brg_all/2);	
-		}
-		
+		//Мигание курсора (яркость) — в Display_Effects_1ms()
+
 	} else {
-		Effect_Noise_Off();
 		//	D.Lamp[D.id].Change = 0;
 		D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
 		D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
@@ -2222,12 +2266,11 @@ void Dynamic_Indication(void){
 			if(Anode_Set(D.Lamp[D.id].Num_Set))	Catode_Set(D.Lamp[D.id].Num_Set, D.Lamp[D.id].Num2);
 		}
 	}	else {
-		HAL_GPIO_WritePin((GPIO_TypeDef *)(D.Lamp[D.id].A_Port), D.Lamp[D.id].A_Pin, GPIO_PIN_RESET);
-		
-		//Выключили точки
-		HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5,GPIO_PIN_RESET);
-		HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4,GPIO_PIN_RESET);
-		
+		//Прямая запись в регистры вместо HAL_GPIO_WritePin: этот код выполняется 14 тысяч раз в секунду
+		((GPIO_TypeDef *)(D.Lamp[D.id].A_Port))->BRR = D.Lamp[D.id].A_Pin;
+
+		//(Разделительные точки здесь больше не гасятся: они работают сами по себе, см. Dots_Tick)
+
 		HV509_Clear();
 	}
 	
@@ -2236,10 +2279,35 @@ void Dynamic_Indication(void){
 		//if(D.Lamp[4].Num < 10 && D.menu==SETS3) D.Lamp[4].Num2 = (S.noise == 0 ? 11 : rand()%(45 - S.noise*4));
 		D.Lamp[D.id].BRG_Counter = 0;
 		D.id++;
-		if(D.id == LAMPS_NUMBER) D.id = 0;
+		if(D.id >= LAMPS_NUMBER) D.id = 1;		//Только цифры 1..4; точки (0) — в Dots_Tick()
 	} else D.Lamp[D.id].BRG_Counter++;
 }
 
+//Разделительные точки (неоновая лампа Ne1). Их транзисторы VT5/VT6 (PA5 — нижняя точка,
+//PA4 — верхняя) не связаны ни с анодами цифр, ни с HV509, а неон светится от импульсов
+//через конденсаторы при каждом переключении вывода. Поэтому точки выводятся независимо:
+//первые (BRG + 1) тиков из каждых DOTS_PERIOD вывод переключается в каждом тике, остальное
+//время держится в нуле — та же форма сигнала, что раньше в отдельной пятой позиции.
+//Период равен кадру цифр (4 × 32 тика), поэтому точки, как и цифры, стали ярче на 25%.
+#define DOTS_PERIOD		(DIGIT_LAMPS * (BRG_MAX + 2))
+void Dots_Tick(void){
+	static uint8_t dot_counter = 0;
+	if (dot_counter <= D.Lamp[0].BRG) {
+		if (D.Lamp[0].Dot1_State) Pin_Toggle(GPIOA, GPIO_PIN_5); else GPIOA->BRR = GPIO_PIN_5;
+		if (D.Lamp[0].Dot2_State) Pin_Toggle(GPIOA, GPIO_PIN_4); else GPIOA->BRR = GPIO_PIN_4;
+	} else {
+		GPIOA->BRR = GPIO_PIN_5 | GPIO_PIN_4;
+	}
+	if (++dot_counter >= DOTS_PERIOD) dot_counter = 0;
+}
+
+
+//Переключить вывод одной записью в BSRR. HAL_GPIO_TogglePin в этой версии HAL делает
+//ODR ^= pin (чтение-изменение-запись) и к тому же вызывается как функция в каждом тике
+static inline void Pin_Toggle(GPIO_TypeDef *port, uint16_t pin){
+	uint32_t odr = port->ODR;
+	port->BSRR = ((odr & pin) << 16) | (~odr & pin);
+}
 
 uint8_t Anode_Set(uint8_t num){
 	//Если обрабатываем точки
@@ -2247,11 +2315,11 @@ uint8_t Anode_Set(uint8_t num){
 
 		//Нижняя точка
 		//HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
-		if(D.Lamp[D.id].Dot1_State)	HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
+		if(D.Lamp[D.id].Dot1_State)	Pin_Toggle(GPIOA, GPIO_PIN_5);
 		//else HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5,GPIO_PIN_RESET);
 		//Верхняя точка
 		//HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_4);
-		if(D.Lamp[D.id].Dot2_State)	HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_4);//	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, !HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_5));
+		if(D.Lamp[D.id].Dot2_State)	Pin_Toggle(GPIOA, GPIO_PIN_4);//	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, !HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_5));
 		//else HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4,GPIO_PIN_RESET);
 		
 		//Нижняя точка
@@ -2271,13 +2339,14 @@ uint8_t Anode_Set(uint8_t num){
 		return 0;
 	}
 
-	HAL_GPIO_WritePin((GPIO_TypeDef *)(D.Lamp[D.id].A_Port), D.Lamp[D.id].A_Pin, GPIO_PIN_SET);
+	((GPIO_TypeDef *)(D.Lamp[D.id].A_Port))->BSRR = D.Lamp[D.id].A_Pin;		//Анод включён
 	return 1;
 }
 
 void Anode_Reset(void){
-	for(uint8_t i = 0; i < LAMPS_NUMBER; i++)	{
-		if (i != D.id) HAL_GPIO_WritePin((GPIO_TypeDef *)(D.Lamp[i].A_Port), D.Lamp[i].A_Pin, GPIO_PIN_RESET);
+	//Только цифровые лампы 1..4: выводы точек (лампа 0) ведёт Dots_Tick()
+	for(uint8_t i = 1; i < LAMPS_NUMBER; i++)	{
+		if (i != D.id) ((GPIO_TypeDef *)(D.Lamp[i].A_Port))->BRR = D.Lamp[i].A_Pin;		//Анод выключен (без HAL)
 		
 		//Выключили точки
 		//HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5,GPIO_PIN_RESET);
@@ -2673,7 +2742,7 @@ void Show_Menu(int8_t dir){
 void Buttons_Check(void) {
 	
 	//Начинаем опрос кнопок только после выхода подсветки на режим
-	if(hsv_v_increase > 0.3){
+	if(hsv_v_increase > 0.3f){
 		
 		for(uint8_t i = 0; i < 2; i++){
 			
@@ -3179,7 +3248,7 @@ void Set_Dots(void){
 	}
 	
 	//Устанавливаем состояние точек только после выхода подсветки на режим
-	if(hsv_v_increase < 0.3) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 0;
+	if(hsv_v_increase < 0.3f) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 0;
 	
 	if (D.state == BROWSING || D.menu == TIMER) DotState(d);
 }
@@ -3666,54 +3735,47 @@ void Set_Year(void){
 }
 
 void Set_LEDs(void){
+	//Цвет считает hsv_to_rgb() в целых числах (раньше — hsv2rgb() на double), константы
+	//яркости с суффиксом f: без него сравнение float с 0.1 шло через double
+	uint8_t r, g, b;
+
 	//Если находимся в режиме настройки параметров
 	if ((D.menu >= SETS1 && D.menu <= SETS9)	||
 			(D.menu >= A0_MELODY && D.menu <= A0_INTERVAL)	||
 			(D.menu >= A1_MELODY && D.menu <= A1_INTERVAL))
 	{
-		float color = (D.menu >= SETS1 && D.menu <= SETS9) ? D.h_all : 
+		uint16_t color = (D.menu >= SETS1 && D.menu <= SETS9) ? (uint16_t)D.h_all :
 		((D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) ? COLOR_A0 : COLOR_A1);
-		
+
+		//Яркость первой и четвёртой ламп (в меню не меньше 0.1)
+		float v_main = (D.v_all < 0.1f ? ((D.menu > SETS9 || (D.state == SETTINGS && D.menu == SETS7)) ? 0.1f : D.v_all) : D.v_all);			//ЯРКОСТЬ!!!
+
 		//Устанавливаем цвет подсветки первой лампы
-		led_hsv[0].h = color;
-		led_hsv[0].s = 1;
-		led_hsv[0].v = (D.v_all < 0.1 ? ((D.menu > SETS9 || (D.state == SETTINGS && D.menu == SETS7)) ? 0.1 : D.v_all) : D.v_all);			//ЯРКОСТЬ!!!
-		led_rgb[0] = hsv2rgb(led_hsv[0]);
-		setLEDcolor(0, led_rgb[0].r*255, led_rgb[0].g*255, led_rgb[0].b*255);
-		
+		hsv_to_rgb(color, v_main, &r, &g, &b);
+		setLEDcolor(0, r, g, b);
+
 		//Гасим подсветку второй лампы
-		led_hsv[1].h = 0;
-		led_hsv[1].s = 1;
-		led_hsv[1].v = 0;			//ЯРКОСТЬ!!!
-		led_rgb[1] = hsv2rgb(led_hsv[1]);
-		setLEDcolor(1, led_rgb[1].r*255, led_rgb[1].g*255, led_rgb[1].b*255);
-		
+		setLEDcolor(1, 0, 0, 0);
+
 		//Уточняем,  в каких случаях нужна подсветка 3 лампы
-		float value2 = ((D.menu != A0_VOLUME && D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) || 
+		float value2 = ((D.menu != A0_VOLUME && D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) ||
 			(D.menu != A1_VOLUME && D.menu >= A1_MELODY && D.menu <= A1_INTERVAL) ||
-			D.menu == SETS1 || D.menu == SETS5 || D.menu == SETS8 || D.menu == SETS9) ? (D.v_all < 0.1 ? (D.menu > SETS9 ? 0.1 : D.v_all) : D.v_all) : 0;
-		
+			D.menu == SETS1 || D.menu == SETS5 || D.menu == SETS8 || D.menu == SETS9) ? (D.v_all < 0.1f ? (D.menu > SETS9 ? 0.1f : D.v_all) : D.v_all) : 0.0f;
+
 		//Устанавливаем цвет подсветки третьей лампы
-		led_hsv[2].h = color;
-		led_hsv[2].s = 1;
-		led_hsv[2].v = (D.menu==SETS8) ? D.LEDS_min : value2;		//ЯРКОСТЬ!!!
-		led_rgb[2] = hsv2rgb(led_hsv[2]);
-		setLEDcolor(2, led_rgb[2].r*255, led_rgb[2].g*255, led_rgb[2].b*255);
-		
+		hsv_to_rgb(color, (D.menu==SETS8) ? D.LEDS_min : value2, &r, &g, &b);		//ЯРКОСТЬ!!!
+		setLEDcolor(2, r, g, b);
+
 		//Устанавливаем цвет подсветки четвертой лампы
-		led_hsv[3].h = (D.menu==SETS6) ? D.h_all : color;
-		led_hsv[3].s = 1;
-		led_hsv[3].v = (D.menu==SETS8) ? D.LEDS_max : (D.v_all < 0.1 ? ((D.menu > SETS9 || (D.state == SETTINGS && D.menu == SETS7)) ? 0.1 : D.v_all) : D.v_all);		//ЯРКОСТЬ!!!
-		led_rgb[3] = hsv2rgb(led_hsv[3]);
-		setLEDcolor(3, led_rgb[3].r*255, led_rgb[3].g*255, led_rgb[3].b*255);	
-		
+		hsv_to_rgb((D.menu==SETS6) ? (uint16_t)D.h_all : color, (D.menu==SETS8) ? D.LEDS_max : v_main, &r, &g, &b);		//ЯРКОСТЬ!!!
+		setLEDcolor(3, r, g, b);
+
 	} else {
 		//Устанавливаем цвет и яркость одинаковые для всех ламп
-		led_hsv[0].s = 1;
-		led_hsv[0].h = (D.menu == A0_TIME) ? COLOR_A0 : ((D.menu == A1_TIME) ? COLOR_A1 : (D.menu == TIMER ? COLOR_TIMER : D.h_all));
-		led_hsv[0].v = (D.menu > SETS9 ? (D.v_all < 0.1 ? 0.1 : D.v_all) : D.v_all);	//ЯРКОСТЬ не меньше 0.1!!!
-		led_rgb[0] = hsv2rgb(led_hsv[0]);
-		setWHOLEcolor(led_rgb[0].r*255, led_rgb[0].g*255, led_rgb[0].b*255);
+		uint16_t h = (D.menu == A0_TIME) ? COLOR_A0 : ((D.menu == A1_TIME) ? COLOR_A1 : (D.menu == TIMER ? COLOR_TIMER : (uint16_t)D.h_all));
+		float v = (D.menu > SETS9 ? (D.v_all < 0.1f ? 0.1f : D.v_all) : D.v_all);	//ЯРКОСТЬ не меньше 0.1!!!
+		hsv_to_rgb(h, v, &r, &g, &b);
+		setWHOLEcolor(r, g, b);
 	}
 	//Обновляем светодиоды
 	ws2812_update();
@@ -3812,20 +3874,22 @@ void Light_Update(void){
 	if (adc > adc_max) adc = adc_max;
 	if (adc < adc_min) adc = adc_min;
 	
-	light = S.ADC_min < S.ADC_max ? (((float)(adc - adc_min))/(adc_max - adc_min)) : 0.0;
+	light = S.ADC_min < S.ADC_max ? (((float)(adc - adc_min))/(adc_max - adc_min)) : 0.0f;	//0.0f: иначе всё выражение считалось в double
 	
 	//Изменить яркость в соответствии с освещенностью
 	
-	D.LEDS_max = S.leds_max == 0 ? 0.0 : (float)(0.99/(10-S.leds_max));
-	D.LEDS_min = S.leds_min == 0 ? 0.0 : (float)(0.99/(10-S.leds_min));
+	//Во float (раньше 0.99/(...) считалось в double): для всех настроек 0..9 результат тот же
+	D.LEDS_max = S.leds_max == 0 ? 0.0f : 0.99f/(10-S.leds_max);
+	D.LEDS_min = S.leds_min == 0 ? 0.0f : 0.99f/(10-S.leds_min);
 	test2 = ((D.LEDS_max - D.LEDS_min)*light) + D.LEDS_min;
 	//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
 	//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
 	D.v_all = hsv_v_increase*test2*D.v_noise;
 	
 	
-	BRG_max = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_max/10.0 + 0.1)) + BRG_MIN;
-	BRG_min = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_min/10.0 + 0.1)) + BRG_MIN;
+	//В целых числах (раньше (BRG_MAX-BRG_MIN)*(x/10.0 + 0.1) в double): для 0..9 результат тот же
+	BRG_max = (BRG_MAX - BRG_MIN)*(S.brg_max + 1)/10 + BRG_MIN;
+	BRG_min = (BRG_MAX - BRG_MIN)*(S.brg_min + 1)/10 + BRG_MIN;
 	test = (uint8_t)((BRG_max - BRG_min)*light) + BRG_min;
 
 	//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —

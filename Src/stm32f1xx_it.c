@@ -188,7 +188,9 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
-
+	//Кнопки, таймаут меню, нарастание подсветки, яркость ламп, шум и мигание курсора —
+	//раз в 1 мс (раньше всё это выполнялось в прерывании TIM4 14 тысяч раз в секунду)
+	Tick_1ms();
   /* USER CODE END SysTick_IRQn 1 */
 }
 
