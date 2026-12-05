@@ -117,6 +117,7 @@ void Display_Init(void);
 //void Display_Change(void);
 //void Display_Request(uint8_t chg_status, uint32_t chg_delay, uint8_t chg_dir);
 void Show_Menu(int8_t dir);
+uint8_t Effect_Demo_Digit(uint8_t value);
 
 void Chg_BRG_All(uint8_t);
 void Lamps_BRG_Normal(void);
@@ -1146,33 +1147,24 @@ int main(void)
 				
 				//Настройка эффекта смены цифр
 				case SETS2:	{
-					//сохраняем значение эффектов в переменную
-					int8_t effect_change = D.Lamp[4].Num;
-					//сохраняем значение шума эффектов в переменную
-					
-					//Определяем направление изменения + или -
-					int8_t e = effect_change + Get_Click_Diff(1, 1, 1);
-					effect_change = (e > 3 ? 0 : (e < 0 ? 3 : e));
-					
-					D.Lamp[4].Num = effect_change;	//Эффект смены цифр
-					
-					//При нажатии обеих кнопок сохраняем настройки и никуда не переходим
-					if (A.both_press == SHORT_PRESS) {
-						S.effect_change = D.Lamp[4].Num;
-						//Раньше здесь был Chg_Effect_All(): он писал E_Type и Num_Prew, которыми
-						//владеет прерывание. Оно и так в каждом тике ставит лампам S.effect_change
-						//(Effect_Noise_Off), а в режиме настройки держит Num_Prew = Num.
-					}
+					//Значение меняется прямо в S.effect_change, как шум и точки: при выходе без
+					//сохранения его вернёт FLASH_ReadSettings(). Раньше оно хранилось в цифре
+					//лампы, а теперь лампа показывает ещё и пробную цифру (Effect_Demo_Digit)
+					int8_t e = S.effect_change + Get_Click_Diff(1, 1, 1);
+					S.effect_change = (e > 3 ? 0 : (e < 0 ? 3 : e));
+
+					//Цифра значения раз в несколько секунд сменяется выбранным эффектом, новое
+					//значение тоже появляется с ним (эффект лампы 4 работает и в режиме настройки,
+					//см. Dynamic_Indication). Тип эффекта лампе ставит прерывание раз в 1 мс, но
+					//здесь — сразу и до смены цифры: иначе смена с «без эффекта» на другой эффект
+					//могла начаться ещё со старым типом и закончиться мгновенно
+					D.Lamp[4].E_Type = S.effect_change;
+					D.Lamp[4].Num = Effect_Demo_Digit(S.effect_change);
 				}	break;
-				
-				//Настройка эффекта шума
+
+				//Настройка эффекта шума. Цифра значения шумит с выбранной силой (Effect_Noise_Demo)
 				case SETS3:	{
-					//сохраняем значение эффектов в переменную
-					int8_t effect_change = D.Lamp[4].Num;
-					//сохраняем значение шума эффектов в переменную
-					
 					//Определяем направление изменения + или -
-					//diff = Get_Click_Diff(1, 1, 1);
 					int8_t n = S.noise + Get_Click_Diff(1, 1, 1);
 					S.noise = n > 9 ? 9 : (n < 0 ? 0 : n);
 					
@@ -1339,12 +1331,15 @@ int main(void)
 			//Если нажатия по какой-то причине не сбросили - сбрасываем
 			if (A.Button[L_BUTTON].state == SHORT_PRESS || A.Button[R_BUTTON].state == SHORT_PRESS) Buttons_Reset();
 					
-			//if waiting time is over - show time
+			//Выход из настройки без сохранения: по тайм-ауту или долгим нажатием обеих кнопок
 			if (((A.any_action_counter == TIME_OUT && Timer.melody_counter < 0) || A.both_press == LONG_PRESS) && D.state != BROWSING) {
+				bool cancel = (A.both_press == LONG_PRESS);		//Выход кнопками (иначе — тайм-аут)
+
+				//Прежние значения настроек — из флеша
 				FLASH_ReadSettings();
 
 				//играем мелодию
-				if(A.both_press == LONG_PRESS) {
+				if(cancel) {
 					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) {
 						Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					}
@@ -1353,9 +1348,12 @@ int main(void)
 				}
 				//Calculate LEDs rainbow period
 				delay_hue_user = RAINBOW_PERIOD(S.rainbow_period);
-				
+
 				D.state = BROWSING;
-				D.menu = TIME;
+				//Кнопками — в то же меню, как после сохранения: там снова видно прежнее значение.
+				//Раньше выход всегда был на главный экран. По тайм-ауту и из таймера — по-прежнему
+				//на главный экран: таймер в режиме просмотра сразу пошёл бы отсчитывать
+				if (!cancel || D.menu == TIMER) D.menu = TIME;
 				//Яркость ламп после настройки восстановит прерывание (Lamps_BRG_Normal)
 			}
 		}
@@ -1875,6 +1873,11 @@ enum { NZ_NONE, NZ_FLICKER, NZ_GHOST, NZ_SAG, NZ_DRIFT, NZ_DOTS, NZ_LED, NZ_HICC
 //самих сбоев и отголосков эпизод начинается в среднем раз в 4 мин на уровне 1 и раз в 2,4 с на 9
 static const uint16_t noise_period_ds[10] = {0, 2400, 1210, 610, 307, 155, 78, 39, 20, 10};
 
+//То же в меню настройки шума (SETS3, Effect_Noise_Demo): там шумит только цифра значения
+//и намного чаще, чтобы разницу уровней было видно сразу: уровень 1 — сбой раз в ~6 с,
+//9 — почти непрерывно
+static const uint16_t noise_demo_period_ds[10] = {0, 60, 42, 30, 21, 15, 10, 7, 5, 3};
+
 //Катоды ИН-14 в стопке спереди назад: просвечивает соседний по стопке, а не по счёту
 static const uint8_t in14_stack[10] = {1, 6, 2, 7, 5, 0, 4, 9, 8, 3};
 
@@ -1892,6 +1895,7 @@ static struct {
 	uint8_t aux;				//Цифра-призрак, второй провал, фаза моргания
 	uint8_t next_type, next_lamp;	//«Отголосок»: какой сбой повторить
 	uint8_t echoes;				//Сколько отголосков уже было подряд
+	uint8_t demo;				//1 — показ в меню настройки шума (только лампа 4, чаще)
 } nz;
 
 static uint32_t nz_rand(void){
@@ -1909,7 +1913,8 @@ static uint32_t nz_range(uint32_t lo, uint32_t hi){
 
 //Пауза до следующего эпизода, мс: среднее для уровня * (0,4..1,6)
 static uint32_t nz_next_wait(uint8_t level){
-	return (uint32_t)noise_period_ds[level] * nz_range(400, 1600) / 10;
+	const uint16_t *period = nz.demo ? noise_demo_period_ds : noise_period_ds;
+	return (uint32_t)period[level] * nz_range(400, 1600) / 10;
 }
 
 //Яркость лампы i (0 — точки) умножить на f / 256
@@ -1944,6 +1949,14 @@ static uint8_t nz_pick(void){
 	if (r < 84) return NZ_LED;
 	if (r < 91) return NZ_HICCUP;
 	return NZ_FREEZE;
+}
+
+//То же в меню настройки шума: только сбои одной лампы — она и шумит
+static uint8_t nz_pick_demo(void){
+	uint32_t r = nz_rand() % 100;
+	if (r < 50) return NZ_FLICKER;
+	if (r < 80) return NZ_GHOST;
+	return NZ_DRIFT;
 }
 
 static void nz_start(uint8_t type, uint8_t lamp){
@@ -2119,9 +2132,9 @@ static void nz_update(void){
 	}
 }
 
-//Эффект шума на индикаторах (только в просмотре времени, см. Display_Effects_1ms)
-void Effect_Noise(void){
-	uint8_t level = (S.noise > 9) ? 0 : S.noise;
+//Ход шума: на часах (demo = 0) или показ в меню настройки шума (demo = 1, Effect_Noise_Demo)
+static void Noise_Run(uint8_t level, uint8_t demo){
+	if (level > 9) level = 0;
 
 	if (level == 0) {
 		if (nz.type != NZ_NONE) nz_clear();
@@ -2134,15 +2147,17 @@ void Effect_Noise(void){
 	if (nz.rng == 0) nz.rng = (HAL_GetTick() * 2654435761u) ^ SysTick->VAL ^ 0x6D2B79F5u;
 	if (nz.rng == 0) nz.rng = 1;
 
-	//Шум только что включился или сменился уровень — ожидание отсчитываем заново
-	if (nz.level != level) {
+	//Шум только что включился, сменился уровень или режим — ожидание отсчитываем заново.
+	//В меню первый сбой — почти сразу, чтобы выбранный уровень было видно без ожидания
+	if (nz.level != level || nz.demo != demo) {
 		nz_clear();
 		nz.level = level;
+		nz.demo = demo;
 		nz.type = NZ_NONE;
 		nz.next_type = NZ_NONE;
 		nz.next_lamp = 0;
 		nz.echoes = 0;
-		nz.wait = nz_next_wait(level);
+		nz.wait = demo ? nz_range(300, 800) : nz_next_wait(level);
 		return;
 	}
 
@@ -2152,23 +2167,37 @@ void Effect_Noise(void){
 		return;
 	}
 
-	//Сразу после нажатий кнопок новых сбоев не начинаем
-	if (A.any_action_counter != TIME_OUT) return;
+	//Сразу после нажатий кнопок новых сбоев не начинаем — кроме меню, где кнопки жмут всё время
+	if (!demo && A.any_action_counter != TIME_OUT) return;
 	if (nz.wait) {
 		nz.wait--;
 		return;
 	}
 
-	nz_start(nz.next_type != NZ_NONE ? nz.next_type : nz_pick(), nz.next_lamp);
+	if (demo) nz_start(nz.next_type != NZ_NONE ? nz.next_type : nz_pick_demo(), 4);
+	else nz_start(nz.next_type != NZ_NONE ? nz.next_type : nz_pick(), nz.next_lamp);
 	nz.next_type = NZ_NONE;
 	nz.next_lamp = 0;
 	nz_update();
 }
 
+//Эффект шума на индикаторах (только в просмотре времени, см. Display_Effects_1ms)
+void Effect_Noise(void){
+	Noise_Run(S.noise, 0);
+}
+
+//Меню настройки шума (SETS3): цифра значения (лампа 4) шумит с выбранной силой — чем выше
+//значение, тем чаще сбои. В режиме настройки S.noise меняется сразу, и шум следует за ним
+static void Effect_Noise_Demo(void){
+	//Эффект смены цифр ставим лампам так же, как Effect_Noise_Off(), который здесь не вызывается
+	for (uint8_t i = 1; i < LAMPS_NUMBER; i++) D.Lamp[i].E_Type = S.effect_change;
+	Noise_Run(S.noise, 1);
+}
+
 void Effect_Noise_Off (void) {
 	//Возвращаем исходные параметры дисплея
 	for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
-		D.Lamp[i].Num2 = (D.menu == SETS3 && i == 4) ? D.Lamp[i].Num2 : X;
+		D.Lamp[i].Num2 = X;
 		D.Lamp[i].Ghost = 0;
 		//D.Lamp[i].Num_Set = D.Lamp[i].Num;
 		//Эффект смены цифр. В меню таймера Show_TIMER() просит выключить его у части ламп
@@ -2342,17 +2371,19 @@ static void Display_Effects_1ms(void){
 		bool dark = (rtc_alert == RTC_NO_LINK) ? (ms % 250 < 125) : (ms < 500);
 		if (dark) for (uint8_t i = 1; i < LAMPS_NUMBER; i++) nz_blank(i);
 	} else if (D.state == BROWSING) {
-		//Применяем эффект шума, если нужно
-		if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9f) Effect_Noise();
+		//Применяем эффект шума, если нужно. В меню настройки шума шумит цифра значения
+		if (D.menu == SETS3) Effect_Noise_Demo();
+		else if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9f) Effect_Noise();
 		else Effect_Noise_Off();
 	//Если в режиме настройки - мигаем курсором
 	} else if (D.state == SETTINGS) {
-		Effect_Noise_Off();
+		if (D.menu != SETS3) Effect_Noise_Off();
 		//В этом случае все лампы горят на полную яркость
 		if((D.counter_1s/takts4mc)%500 > 200)
 			Chg_BRG_All(D.brg_all);
 		else {
-			//В этих случаях притухают две лампы
+			//В этих случаях притухают две лампы (значение). В меню эффекта смены цифр и шума
+			//эффект и шум цифры значения видны поверх этого мигания
 			if ((D.menu>=SETS1 && D.menu<=SETS9) || (D.menu>=A0_MELODY && D.menu<=A0_INTERVAL) || (D.menu>=A1_MELODY && D.menu<=A1_INTERVAL)){
 				D.Lamp[1].BRG = D.brg_all;
 				//D.Lamp[2].BRG = D.brg_all*2/3;
@@ -2361,6 +2392,8 @@ static void Display_Effects_1ms(void){
 			//В этих случаях притухают все лампы
 			}	else Chg_BRG_All(D.brg_all/2);
 		}
+		//Шум цифры значения при настройке шума — поверх мигания курсора
+		if (D.menu == SETS3) Effect_Noise_Demo();
 	} else {
 		Effect_Noise_Off();
 	}
@@ -2489,7 +2522,8 @@ void Dynamic_Indication(void){
 
 	volatile Lamp_TypeDef *L = &D.Lamp[D.id];
 
-	if (D.state == BROWSING) {
+	//В меню эффекта смены цифр (SETS2) лампа значения показывает эффект и во время настройки
+	if (D.state == BROWSING || (D.menu == SETS2 && D.id == 4)) {
 		Lamp_Effect(L);
 	} else {
 		//В режиме настройки эффектов нет (мигание курсора — в Display_Effects_1ms())
@@ -2832,6 +2866,32 @@ void Display_Change(void){
 }
 */
 
+//Меню эффекта смены цифр (SETS2): какую цифру показать на лампе значения. Почти всё время
+//это само значение, но раз в EFFECT_DEMO_PERIOD оно на EFFECT_DEMO_HOLD сменяется «пробной»
+//цифрой (значение + 5) и обратно — выбранным эффектом, так что видно, как он выглядит.
+//Пробная цифра 5..8 не совпадает ни с одним значением настройки (0..3).
+//Отсчёт начинается заново при входе в меню и при каждом изменении значения: первый показ —
+//через EFFECT_DEMO_START, а новое значение сразу появляется с новым эффектом
+#define EFFECT_DEMO_START		1500	//мс
+#define EFFECT_DEMO_PERIOD	4000	//мс
+#define EFFECT_DEMO_HOLD		1100	//мс, вместе с самим эффектом (0,7 с)
+uint8_t Effect_Demo_Digit(uint8_t value){
+	static uint32_t start, last_call;
+	static uint8_t last_value = 0xFF;
+	uint32_t now = HAL_GetTick();
+	//Функцию давно не вызывали — значит, только что вошли в меню
+	if (now - last_call > 100 || value != last_value) {
+		start = now;
+		last_value = value;
+	}
+	last_call = now;
+
+	uint32_t t = now - start;
+	if (t < EFFECT_DEMO_START) return value;
+	t = (t - EFFECT_DEMO_START) % EFFECT_DEMO_PERIOD;
+	return (t < EFFECT_DEMO_HOLD) ? (uint8_t)((value + 5) % 10) : value;
+}
+
 void Show_Menu(int8_t dir){
 
 	if (dir != 0) {
@@ -2877,24 +2937,25 @@ void Show_Menu(int8_t dir){
 			break;
 		
 		case SETS2:
-			D.Lamp[1].Num = 2;		//Уровень меню 
+			D.Lamp[1].Num = 2;		//Уровень меню
 			D.Lamp[2].Num = 10;		//Гасим
 			D.Lamp[3].Num = 10;		//Гасим
-			D.Lamp[4].Num = S.effect_change; 	//Эффект смены цифр	
+			//Эффект смены цифр: цифра раз в несколько секунд сменяется этим эффектом
+			D.Lamp[4].Num = Effect_Demo_Digit(S.effect_change);
 			break;
-		
+
 		case SETS3:
 			D.Lamp[1].Num = 3;		//Уровень меню
 			D.Lamp[2].Num = 10;		//Гасим
 			D.Lamp[3].Num = 10;		//Гасим
-			D.Lamp[4].Num = S.noise;	//Эффект шума
+			D.Lamp[4].Num = S.noise;	//Эффект шума: цифра шумит с этой силой (Effect_Noise_Demo)
 			break;
-		
+
 		case SETS4:
 			D.Lamp[1].Num = 4;		//Уровень меню
 			D.Lamp[2].Num = 10;		//Гасим
 			D.Lamp[3].Num = 10;		//Гасим
-			D.Lamp[4].Num = S.effect_dots;	//Эффект для точек
+			D.Lamp[4].Num = S.effect_dots;	//Эффект для точек: разделительные точки ведут себя так же (Set_Dots)
 			break;
 		
 		case SETS5:
@@ -3505,6 +3566,21 @@ void DotState(bool *d){
 	}
 }
 
+//Разделительные точки по эффекту S.effect_dots: 0 — не горят, 1 — секунду горят, секунду нет,
+//2 — мигают раз в секунду, 3 — горят. В 12-часовом формате горит одна точка: AM — нижняя,
+//PM — верхняя
+static void Separator_Dots(bool *d, uint8_t seconds){
+	if ((S.effect_dots==1 && seconds%2==0) || (S.effect_dots==2 && DS3231.mseconds<500) || S.effect_dots>=3) {
+		//Если формат времени 24 часовой
+		if (DS3231_FLAG_1224 & ~DS3231._hours) d[0]=d[1] = 1;
+		//Если формат времени 12 часовой
+		else {
+			if (DS3231._hours & DS3231_FLAG_AMPM) d[1] = 1;//PM - верхняя точка
+			else d[0] = 1; //AM - нижняя точка
+		}
+	}
+}
+
 void Set_Dots(void){
 	
 	//Номер будильника по умолчанию 0
@@ -3549,15 +3625,7 @@ void Set_Dots(void){
 				}
 
 				//Эффекты разделительных точек
-				if ((S.effect_dots==1 && seconds%2==0) || (S.effect_dots==2 && DS3231.mseconds<500) || S.effect_dots>=3) {
-					//Если формат времени 24 часовой
-					if (DS3231_FLAG_1224 & ~DS3231._hours) d[0]=d[1] = 1;
-					//Если формат времени 12 часовой
-					else {
-						if (DS3231._hours & DS3231_FLAG_AMPM) d[1] = 1;//PM - верхняя точка
-						else d[0] = 1; //AM - нижняя точка
-					}
-				}
+				Separator_Dots(d, seconds);
 
 				//Эффект шума «подвисание»: пока он идёт, разделительные точки не мигают и
 				//остаются такими, какими были в его начале (D.noise_freeze пишет прерывание)
@@ -3588,6 +3656,12 @@ void Set_Dots(void){
 		case TIMER:
 			d[0]=d[1] = 1;
 			break;
+
+		//Меню эффекта точек: разделительные точки ведут себя так, как выбрано, — и при
+		//просмотре меню, и пока значение меняется (S.effect_dots меняется сразу)
+		case SETS4:
+			Separator_Dots(d, seconds);
+			break;
 		
 		default: break;
 	}
@@ -3595,7 +3669,7 @@ void Set_Dots(void){
 	//Устанавливаем состояние точек только после выхода подсветки на режим
 	if(hsv_v_increase < 0.3f) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 0;
 	
-	if (D.state == BROWSING || D.menu == TIMER) DotState(d);
+	if (D.state == BROWSING || D.menu == TIMER || D.menu == SETS4) DotState(d);
 }
 
 void Show_TIME(void){
@@ -3733,7 +3807,7 @@ void Set_Default(void){
 		S.centuary = BCD_to_Dec(date >> 24);	//Век: DS3231 хранит только две цифры года
 		S.time_format = 0;						//24 format by default
 		S.effect_dots = 1;//////1						//DotState are flashing 1Hz
-		S.volume_menu = 4;    				//Громкость меню: 4 по логарифмической шкале — как прежние 2 по линейной
+		S.volume_menu = 2;    				//По умолчанию громкость меню 2
 		S.noise = 0;		   						//По умолчанию шум отключен
 		S.rainbow_period = 4;					//Average rainbow period (0 - static color)
 		S.effect_change = E_OVERLAY;		//Effect by default
@@ -3813,7 +3887,7 @@ bool Check_Settings(void){
 		mistake_flag = 1;
 	}
 	if(S.volume_menu > 9) {
-		S.volume_menu = 4;
+		S.volume_menu = 2;
 		mistake_flag = 1;
 	}
 	if(S.leds_hue > 360) {
@@ -4147,7 +4221,7 @@ void Set_LEDs(void){
 	ws2812_update();
 }
 
-//Громкость play_volume — 0..9 (0 — тишина), шкала логарифмическая (см. VOLUME_LEVELS в rtttl.h).
+//Громкость play_volume — 0..9 (0 — тишина), размах пропорционален уровню (см. VOLUME_LEVELS в rtttl.h).
 //ramp — начать тихо и за VOLUME_RAMP_MS выйти на громкость (будильник, таймер)
 static void Play_Music_Ex(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave, bool ramp){
 	rtttl_stop();

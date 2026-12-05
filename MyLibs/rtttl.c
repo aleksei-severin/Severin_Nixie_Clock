@@ -97,20 +97,20 @@ uint32_t rtttl_duration(const uint8_t *melody, uint8_t octave_offset)
 //Отсюда приращение = SINE_K / tone; константа хранится сдвинутой на 8 бит, чтобы влезть в 32 бита
 #define SINE_K_SHR8			((uint32_t)((250000ULL * (SINE_ARR + 1) << 24) / 72000000UL))
 
-//Нарастание громкости (VOLUME_RAMP_MS, VOLUME_RAMP_DB в rtttl.h). Множитель размаха s_ramp
-//в Q24 растёт с 1/10 (-20 дБ) до 1 одинаковыми долями за каждое заполнение половины буфера
-//(раз в 1,82 мс): s_ramp += s_ramp * RAMP_K / 2^16. За RAMP_FILLS заполнений он вырастает
-//в e^(RAMP_K * RAMP_FILLS / 2^16) = 10 раз. 150902 = ln(10) * 2^16
+//Нарастание громкости (VOLUME_RAMP_MS, VOLUME_RAMP_START в rtttl.h). Множитель размаха
+//s_ramp в Q24 растёт от VOLUME_RAMP_START % до 1 равными шагами за каждое заполнение
+//половины буфера (раз в 1,82 мс), всего за RAMP_FILLS заполнений. Раньше он рос по
+//децибелам (с -20 дБ), и на этой пищалке первые 2–3 секунды звонка почти не было слышно
 #define RAMP_ONE			(1UL << 24)
 #define RAMP_FILLS			((uint32_t)((uint64_t)VOLUME_RAMP_MS * SINE_FS_X100 / (SINE_HALF * 100000ULL)))
-#define RAMP_K				((150902UL * VOLUME_RAMP_DB / 20 + RAMP_FILLS / 2) / RAMP_FILLS)
-#define RAMP_START			((uint32_t)(RAMP_ONE / 10))		//-20 дБ
-_Static_assert(VOLUME_RAMP_DB == 20, "RAMP_START рассчитан на 20 дБ: поменяйте его вместе с VOLUME_RAMP_DB");
-_Static_assert(RAMP_K > 0 && RAMP_K < 2000, "VOLUME_RAMP_MS: слишком быстрое или медленное нарастание");
+#define RAMP_START			((uint32_t)((uint64_t)RAMP_ONE * VOLUME_RAMP_START / 100))
+#define RAMP_STEP			((RAMP_ONE - RAMP_START + RAMP_FILLS - 1) / RAMP_FILLS)
+_Static_assert(VOLUME_RAMP_START > 0 && VOLUME_RAMP_START < 100, "VOLUME_RAMP_START: от 1 до 99 %");
+_Static_assert(RAMP_FILLS > 10, "VOLUME_RAMP_MS: слишком быстрое нарастание");
 
-//Размах для громкости 0..9 в долях от полного, Q16: шаги по 2,75 дБ от -22 дБ до 0 дБ
+//Размах для громкости 0..9 в долях от полного, Q16: пропорционально уровню, n * 65535 / 9
 static const uint16_t volume_q16[VOLUME_LEVELS + 1] = {
-	0, 5206, 7145, 9806, 13458, 18470, 25350, 34792, 47750, 65535
+	0, 7282, 14563, 21845, 29127, 36408, 43690, 50972, 58253, 65535
 };
 
 _Static_assert(SINE_ARR + 1 == 2048, "число отсчётов ноты считается как periods * tone * 9 / 64");
@@ -255,7 +255,7 @@ static void sine_fill(uint16_t *dst)
 {
 	//Нарастание громкости: один шаг на половину буфера
 	if (s_ramp < RAMP_ONE) {
-		s_ramp += ((s_ramp >> 8) * RAMP_K) >> 8;
+		s_ramp += RAMP_STEP;
 		if (s_ramp > RAMP_ONE) s_ramp = RAMP_ONE;
 		sine_amp_update();
 	}
@@ -329,7 +329,7 @@ void rtttl_play_simple(uint8_t play_type, uint8_t v, bool ramp)
 	volume = v;
 	song_execution = play_type;
 
-	//Размах этой громкости (логарифмическая шкала) и шаги огибающей под него.
+	//Размах этой громкости (пропорционально уровню) и шаги огибающей под него.
 	//SINE_AMP_MAX * 65535 >> 8 — это SINE_AMP_MAX << 8 без последней доли
 	s_amp = ((uint32_t)SINE_AMP_MAX * volume_q16[v]) >> 8;
 	//Нарастание начинается заново или отменяется: следующий звук после будильника
