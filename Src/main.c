@@ -152,6 +152,10 @@ void Show_TIMER(void);
 void Show_Alarm_Time(uint8_t a_number);
 void Check_Alarms(void);
 void Alarm_Play(uint8_t i, uint8_t melody);
+void Alarm_Finish(uint8_t i);
+bool Alarm_Snooze(uint8_t i);
+static void Alarm_Show(void);
+static void Alarm_Melody_Play(uint8_t i, uint8_t melody);
 void Show_Year(void);
 void Buttons_Check(void);
 void Buttons_Reset(void);
@@ -210,6 +214,8 @@ typedef struct
 	
 	uint32_t melody_duration;		// 4 byte	//Длительность мелодии в мс
 	uint32_t pause_duration;		// 4 byte	//Длительность паузы в мс
+
+	uint8_t quiet;							//Звонок ещё не звучал (шёл в фоне): первая слышимая мелодия — с нарастанием громкости
 	
 } ALARM_RAM_TypeDef;					//Параметры будильника для обработки в оперативной памяти
 
@@ -563,33 +569,18 @@ int main(void)
 			
 			//Флаг обработки одного из текущих будильников (необходим, чтобы одновременно не сбрасывались оба будильника при длительном нажатии)
 			bool processed_flag = 0;
-			//При коротком нажатии откладываем будильник
+			//При коротком нажатии откладываем будильник — все звонки, что идут сейчас, в том числе
+			//будильник, сработавший «в фоне», пока звенел другой. Раньше откладывался только
+			//звучащий, а фоновый тут же начинал звенеть, и казалось, что откладывание не сработало
 			if(A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS || A.both_press == SHORT_PRESS) {
-				
-				if(Alarm[0].state > 2 || Alarm[1].state > 2) {
-					for (uint8_t i=0; i<2; i++){
-						if(Alarm[i].state == 3) {
-							Alarm[i].state = 1;
-							//Уменьшаем счетчик повторов на длину недоигранной мелодии
-							if(Alarm[i].melody_duration > 0 && Alarm[i].repeats_counter > 0){
-								uint32_t z = (Alarm[i].melody_counter)/2;
-								uint32_t subtract = z * Alarm[i].melody_duration + z * Alarm[i].pause_duration;
-								subtract /= 60000;
-								if(subtract < Alarm[i].repeats_counter)	Alarm[i].repeats_counter -= subtract;
-							}
-							Alarm[i].melody_counter = 0;
 
-							//Воспроизводим паузу, если будильник звенел
-							Play_Music(PLAY_PAUSE, 1, 0, 0);
-							
-							//Если повторы закончились - выключаем будильник
-							if (Alarm[i].repeats_counter == 0){
-								Reset_Alarm(i);
-								DS3231_Alarm_Every_Time(i,DS3231_A_I[i]);
-								//Воспроизводим короткую мелодию
-								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, SYS_OCTAVE);
-							}
-						}
+				if(Alarm[0].state > 2 || Alarm[1].state > 2) {
+					//Звонок замолкает
+					Play_Music(PLAY_PAUSE, 1, 0, 0);
+					for (uint8_t i=0; i<2; i++){
+						//Если это был последний звонок — будильник отработал: короткий сигнал
+						if (Alarm[i].state >= 2 && Alarm_Snooze(i))
+							Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, SYS_OCTAVE);
 					}
 					Buttons_Reset();
 				}
@@ -610,15 +601,8 @@ int main(void)
 								processed_flag = 1;
 								//Воспроизводим паузу
 								Play_Music(PLAY_PAUSE, 1, 0, 0);
-								Reset_Alarm(i);
-								//Получаем номер мелодии
-								uint8_t melody = DS3231_Get_Melody(i);
-								
-								//Сохраняем новый номер мелодии
-								//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-								DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
-								//Возвращаем режим Alarm when hours, minutes, and seconds match
-								DS3231_Alarm_Every_Time(i,DS3231_A_I[i]);
+								//Повторы отменяются, мелодия на следующий день, будильник снова раз в сутки
+								Alarm_Finish(i);
 								//Воспроизводим короткую мелодию
 								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, SYS_OCTAVE);
 							}
@@ -3326,14 +3310,7 @@ void Check_Alarms(void){
 						}
 					}
 					//Если счетчик повторов равен 0 и мелодия не проигрывается - отключаем будильник
-					if(Alarm[i].repeats_counter == 0 && Alarm[i].state != 3 && Alarm[i].state != 2) {
-						Reset_Alarm(i);
-						//Сохраняем новый номер мелодии
-						//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-						DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
-						//Возвращаем режим Alarm when hours, minutes, and seconds match
-						DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
-					}
+					if(Alarm[i].repeats_counter == 0 && Alarm[i].state != 3 && Alarm[i].state != 2) Alarm_Finish(i);
 
 				//Первая обработка, Alarm when hours, minutes, and seconds match
 				} else 	if ((~DS3231.A[i]._minutes & DS3231_FLAG_A1M2) && (~DS3231.A[i]._hours & DS3231_FLAG_A1M3) && (DS3231.A[i]._date & DS3231_FLAG_A1M4)){
@@ -3374,19 +3351,15 @@ void Check_Alarms(void){
 					if(Alarm[i].melody_counter != 0) {
 						//Если воспроизведение не занятно - выводим воспроизведение из фона
 						if ((i==1 && Alarm[0].state != 3) || (i==0 && Alarm[1].state != 3)) {
-							//Сбрасываем счетчик активности
-							A.any_action_counter = 0;
-							//Переходим к отображению времени
-							D.menu = TIME;
-							D.state = BROWSING;
+							Alarm_Show();
 							//Состояние будильника - мелодия
 							Alarm[i].state = 3;
 							//Воспроизводим паузу
 							if (Alarm[i].melody_counter % 2 == 0){
 								Play_Music(PLAY_PAUSE, 0, 0, 0);
-							//Воспроизводим мелодию
+							//Воспроизводим мелодию: первая слышимая — с нарастанием громкости
 							} else {
-								Play_Music(PLAY_MELODY, melody, S.Alarm[i].volume, Get_Octave(melody));
+								Alarm_Melody_Play(i, melody);
 							}
 						} else {
 							//Состояние будильника - ожидает в очереди
@@ -3411,14 +3384,7 @@ void Check_Alarms(void){
 						//Состояние будильника - обрабатывается в фоне
 						if (Alarm[i].repeats_counter != 0)	Alarm[i].state = 1;
 						//Состояние будильника - обработан
-						else {
-							Reset_Alarm(i);
-							//Сохраняем новый номер мелодии
-							//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
-							//Возвращаем режим Alarm when hours, minutes, and seconds match
-							DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
-						}
+						else Alarm_Finish(i);
 					}
 				}
 			}
@@ -3428,11 +3394,7 @@ void Check_Alarms(void){
 				if (rtttl_state != PLAY_MELODY && rtttl_state != PLAY_PAUSE){
 					
 					if(Alarm[i].melody_counter != 0) {
-						//Сбрасываем счетчик активности
-						A.any_action_counter = 0;
-						//Переходим к отображению времени
-						D.menu = TIME;
-						D.state = BROWSING;
+						Alarm_Show();
 						//Состояние будильника - мелодия
 						Alarm[i].state = 3;
 						//Воспроизводим паузу
@@ -3440,7 +3402,7 @@ void Check_Alarms(void){
 							Play_Music(PLAY_PAUSE, 0, 0, 0);
 						//Воспроизводим мелодию
 						} else {
-							Play_Music(PLAY_MELODY, melody, S.Alarm[i].volume, Get_Octave(melody));
+							Alarm_Melody_Play(i, melody);
 						}
 						//Уменьшаем счетчик повторов мелодии
 						Alarm[i].melody_counter--;
@@ -3449,14 +3411,7 @@ void Check_Alarms(void){
 						//Состояние будильника - обрабатывается
 						if (Alarm[i].repeats_counter != 0)	Alarm[i].state = 1;
 						//Состояние будильника - обработан
-						else {
-							Reset_Alarm(i);
-							//Сохраняем новый номер мелодии
-							//Если в настройках выбран режим новой мелодии каждый день, то инкрементируем номер
-							DS3231_Set_Melody(i, (S.Alarm[i].melody==0 ? (melody+1 > SONG_LAST ? 1 : melody+1) : ((melody==0 || melody>SONG_LAST) ? 1 : melody)));
-							//Возвращаем режим Alarm when hours, minutes, and seconds match
-							DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
-						}
+						else Alarm_Finish(i);
 					}
 				}
 			}
@@ -3504,17 +3459,14 @@ void Alarm_Play (uint8_t i, uint8_t melody){
 	//!! УБРАНО //!!!!!!!!!!!!!!! ДОБАВЛЕНО УСЛОВИЕ if (Alarm[i].repeats_counter != 0 && Alarm[i].melody_counter == 0)    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 	Alarm[i].melody_counter = (repeats > 0 ? (repeats - 1) : 0)*2;
 	
+	//Начало звонка: первая слышимая мелодия — тихо, за 5 с до громкости будильника
+	Alarm[i].quiet = 1;
 	//Воспроизводим мелодию, если в этот момент другой будильник не воспроизводит мелодию
 	if ((i==1 && Alarm[0].state != 3) || (i==0 && Alarm[1].state != 3)) {
-		//Сбрасываем счетчик активности
-		A.any_action_counter = 0;
-		//Переходим к отображению времени
-		D.menu = TIME;
-		D.state = BROWSING;
+		Alarm_Show();
 		//Состояние будильника - мелодия
 		Alarm[i].state = 3;
-		//Начало звонка: тихо, за 5 с — до громкости будильника
-		Play_Music_Ramp(melody, S.Alarm[i].volume, Get_Octave(melody));
+		Alarm_Melody_Play(i, melody);
 	} else {
 		//Состояние будильника - ожидание своей очереди
 		Alarm[i].state = 2;
@@ -3530,6 +3482,70 @@ void Reset_Alarm(uint8_t Alarm_Number) {
 	Alarm[Alarm_Number].melody_counter = 0;     //счетчик повторов мелодий 0
 	Alarm[Alarm_Number].repeats_counter = 0;    //счетчик повторов будильника 0
 	Alarm[Alarm_Number].fake_play_counter = 0;  //фоновый счетчик будильника
+	Alarm[Alarm_Number].quiet = 0;
+}
+
+//Звонок будильника i закончился или его выключили: повторы отменяются, в режиме «новая
+//мелодия каждый день» на завтра берётся следующая, DS3231 снова будит раз в сутки.
+//Раньше это было написано в четырёх местах, и при откладывании последнего звонка смена
+//мелодии терялась
+void Alarm_Finish(uint8_t i){
+	uint8_t melody = Alarm_Melody(i);
+	Reset_Alarm(i);
+	DS3231_Set_Melody(i, S.Alarm[i].melody == 0 ? (melody + 1 > SONG_LAST ? 1 : melody + 1) : melody);
+	DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
+}
+
+//Отложить звонок будильника i (короткое нажатие). Следующий звонок — не раньше чем через
+//интервал I = S.Alarm[i].interval минут: на (I + 1)-й смене минуты после нажатия, то есть через
+//I..I+1 минут (при интервале 0 — на следующей минуте). Дальше повторы идут как обычно, и их
+//число не меняется. Возвращает true, если это был последний звонок: тогда будильник отработал
+//(Alarm_Finish).
+//
+//Счётчик repeats_counter уменьшается раз в минуту, звонок начинается, когда он кратен
+//P = длительность + интервал, и длится «длительность» минут. Поэтому начало текущего звонка —
+//ближайшее сверху кратное P, а следующий начнётся через I + 1 смен минуты, если счётчик станет
+//«начало - P + I + 1». Раньше из счётчика вычиталась оставшаяся длина звонка по числу
+//недоигранных мелодий, без текущей и с округлением вниз до минут: следующий звонок приходил
+//на 1–2 минуты позже интервала
+bool Alarm_Snooze(uint8_t i){
+	uint16_t P = S.Alarm[i].duration + S.Alarm[i].interval;
+	uint16_t c = Alarm[i].repeats_counter;
+
+	Alarm[i].melody_counter = 0;
+	Alarm[i].fake_play_counter = 0;
+	if (c == 0) {
+		Alarm_Finish(i);
+		return true;
+	}
+	Alarm[i].state = 1;
+	uint16_t start = (c + P - 1) / P * P;
+	uint16_t next = start - P + S.Alarm[i].interval + 1;		//Не больше c: c > start - длительность
+	if (next < c) Alarm[i].repeats_counter = next;
+	return false;
+}
+
+//Будильник зазвучал: показываем время. Если шёл таймер, он остаётся на экране и продолжает
+//отсчёт: раньше будильник переключал на время, отсчёт таймера (он идёт только на его экране)
+//замирал и терялся. Если шла настройка, несохранённые изменения отменяются, как при выходе
+//без сохранения: раньше они оставались в силе до следующего чтения настроек из флеша
+static void Alarm_Show(void){
+	A.any_action_counter = 0;
+	if (D.menu == TIMER && D.state == BROWSING) return;
+	if (D.state == SETTINGS) {
+		FLASH_ReadSettings();
+		delay_hue_user = RAINBOW_PERIOD(S.rainbow_period);
+	}
+	D.menu = TIME;
+	D.state = BROWSING;
+}
+
+//Мелодия звонка. Первая слышимая мелодия звонка — с нарастанием громкости (в том числе
+//когда будильник шёл в фоне и зазвучал, только когда другой замолчал), остальные — сразу
+static void Alarm_Melody_Play(uint8_t i, uint8_t melody){
+	if (Alarm[i].quiet) Play_Music_Ramp(melody, S.Alarm[i].volume, Get_Octave(melody));
+	else Play_Music(PLAY_MELODY, melody, S.Alarm[i].volume, Get_Octave(melody));
+	Alarm[i].quiet = 0;
 }
 
 void DS3231_Set_Melody(uint8_t alarm_number, uint8_t melody_number){
