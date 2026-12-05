@@ -62,6 +62,23 @@ void DS3231_Write_Byte(uint8_t address, uint8_t d)
 	}
 }
 
+//День и месяц (BCD) одной записью: регистры 0x04 и 0x05 идут подряд, и DS3231 пишет их
+//за одну передачу. Так часы ни на миг не показывают смесь старой и новой даты.
+//Бит века в регистре месяца сохраняется.
+void DS3231_Write_Date(uint8_t date_bcd, uint8_t month_bcd)
+{
+	uint8_t data[3];
+	data[0] = DS3231_DATE;
+	data[1] = date_bcd;
+	data[2] = (month_bcd & ~DS3231_FLAG_CENTURY) | (DS3231._month & DS3231_FLAG_CENTURY);
+
+	uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 3, 1000);
+	if(status != HAL_OK)
+	{
+		I2C_ClearBusyFlagErratum(&hi2c1, 100);
+	}
+}
+
 void DS3231_Init(void)
 {
 	uint8_t A_I[2];

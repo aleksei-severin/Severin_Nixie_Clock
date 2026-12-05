@@ -113,6 +113,9 @@ void Dynamic_Indication(void);
 void BCD_to_Display(uint8_t data1, uint8_t data2);
 uint8_t BCD_to_Dec(uint8_t data);
 uint8_t Dec_to_BCD(uint8_t data);
+bool Is_Leap_Year(uint16_t year);
+uint8_t Days_In_Month(uint8_t month, uint16_t year);
+uint16_t Current_Year(void);
 
 void DotState(bool *d);
 void Set_Dots(void);
@@ -135,7 +138,10 @@ void Set_Octave(uint8_t melody_number, uint8_t melody_octave);
 void Set_Default_Octave(void);
 	
 void Set_Default(void);
-void Check_All_Data(void);
+bool Check_Settings(void);
+void Check_All_Data(bool mistake_flag);
+void Light_Update(void);
+void Light_Init(void);
 void Set_Time_Format(bool hours_format, bool a1_hours_format, bool a2_hours_format);
 void Set_Alarm(uint8_t a_number);
 void Reset_Alarm(uint8_t Alarm_Number);
@@ -319,6 +325,17 @@ int main(void)
 	//сторожевым таймером) снова сбрасывал бы настройки и время в Set_Default().
 	reset_flags = RCC->CSR;
 	__HAL_RCC_CLEAR_RESET_FLAGS();
+
+	//Щелчок пищалки при включении. После сброса PA15 работает как вход JTAG (JTDI)
+	//со встроенной подтяжкой к питанию: через R27 она приоткрывает VT12, и пищалка
+	//щёлкает, пока TIM2 не заберёт вывод себе (несколько миллисекунд: запуск кварца,
+	//HAL_Init, инициализация периферии). Поэтому первым делом отключаем JTAG (SWD для
+	//программатора остаётся) и держим PA15 обычным выходом в нуле.
+	__HAL_RCC_GPIOA_CLK_ENABLE();
+	__HAL_RCC_AFIO_CLK_ENABLE();
+	__HAL_AFIO_REMAP_SWJ_NOJTAG();
+	GPIOA->BRR = GPIO_PIN_15;
+	GPIOA->CRH = (GPIOA->CRH & ~(0xFUL << 28)) | (0x2UL << 28);	//PA15: выход 2 МГц, 0
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -354,6 +371,11 @@ int main(void)
   MX_ADC1_Init();
   MX_SPI2_Init();
   MX_TIM4_Init();
+	//Быстрый старт: преобразователь 170 В включаем заранее, пока все аноды закрыты и лампы
+	//не горят. За оставшуюся инициализацию (~40 мс) он успевает зарядиться, и лампы загораются
+	//сразу с запуском индикации. HV509_Clear() переводит выходы катодов в известное состояние.
+	HV509_Clear();
+	HV(1);
 	__HAL_RCC_I2C1_CLK_ENABLE();
   HAL_Delay(10);
   __HAL_RCC_I2C1_FORCE_RESET();
@@ -368,16 +390,18 @@ int main(void)
 	ws2812_init();		
 	Chg_BRG_All(0);
 	
-	//Установка базовых параметров RTC и сброс прерываний будильников
-	DS3231_Init();
-	//HAL_Delay(5);
+	//---- Быстрый старт. Раньше лампы загорались через ~300 мс после подачи питания: до них
+	//шли настройка будильников в DS3231 (~100 мс пауз) и 50 замеров освещённости через 2 мс
+	//(~125 мс). Теперь до запуска индикации делается только нужное для первого кадра,
+	//а медленное — уже при горящих лампах.
+
 	//Set Time, Date, Year if it's Software reset.
 	Set_Default();
-	//Проверка всех параметров во Flash и RTC
-	Check_All_Data();
+	//Проверка настроек во Flash (быстро, без DS3231)
+	bool settings_fixed = Check_Settings();
+	//Текущее время для первого кадра
+	DS3231_Get_Data();
 
-	FLASH_ReadSettings();   	//Read settings from FLASH
-	
 	//Calculate max LEDs brightness
 	delay_hue_user = RAINBOW_PERIOD(S.rainbow_period);
 	
@@ -386,18 +410,35 @@ int main(void)
 	D.rand_h_all = S.leds_hue;
 	
 	Display_Init();
+	//Яркость по освещённости для первого кадра. Строго после Display_Init(): та ставит
+	//D.brg_all = BRG_START (максимум), и лампы вспыхнули бы на полную яркость
+	Light_Init();
 
 	HV509_Clear();
 	D.menu = TIME;
 	D.state = BROWSING;
 	Chg_BRG_All(D.brg_all);
 	
+	//Первый кадр — сразу текущее время, без эффекта смены цифр (иначе цифры проявлялись бы из пустоты)
+	Show_TIME();
+	for (uint8_t i = 1; i < LAMPS_NUMBER; i++)
+		D.Lamp[i].Num_Prew = D.Lamp[i].Num_Set = D.Lamp[i].Num;
+
 	DS3231.seconds_prew = X;
-	
+
 	Buttons_Reset();
 
-	HAL_TIM_Base_Start_IT(&htim4);		//Раньше перед ним стоял ещё и HAL_TIM_Base_Start(): TIM4 запускался дважды
-	HV(1);
+	//Индикация запущена — лампы загораются (170 В включено заранее, сразу после MX_TIM4_Init).
+	//Раньше перед ним стоял ещё и HAL_TIM_Base_Start(): TIM4 запускался дважды
+	HAL_TIM_Base_Start_IT(&htim4);
+
+	//---- Дальше — уже при горящих лампах
+	//Установка базовых параметров RTC и сброс прерываний будильников
+	DS3231_Init();
+	//HAL_Delay(5);
+	//Будильники в DS3231, калибровка датчика света кнопками, сохранение исправленных настроек
+	Check_All_Data(settings_fixed);
+	FLASH_ReadSettings();   	//Read settings from FLASH
 	//Сторожевой таймер запускаем последним: до этого места старт может идти
 	//долго (опрос DS3231, мелодия первого запуска), а дальше его сбрасывает основной цикл
 	Watchdog_Start();
@@ -416,10 +457,20 @@ int main(void)
 		if(DS3231._month & DS3231_FLAG_CENTURY) {
 			//reset centuary flag
 			DS3231_Write_Byte(DS3231_MONTH, DS3231.month & ~DS3231_FLAG_CENTURY);
-			S.centuary = (S.centuary+1 > 23 ? 20 : S.centuary+1); //MAX YEAR is 2399, MIN YEAR is 2000 !
+			S.centuary = (S.centuary+1 > 99 ? 20 : S.centuary+1); //Годы 2000..9999 (четыре лампы), после 9999 — снова 2000
 			FLASH_WriteSettings();        //Write centuary to FLASH
 			HAL_Delay(5);
-		}	
+		}
+//================================================      29 ФЕВРАЛЯ В НЕВИСОКОСНЫЙ ГОД      ================================================//
+		//DS3231 хранит только две цифры года и считает високосным каждый год, кратный 4,
+		//включая «00». Поэтому в 2100, 2200, 2300, 2500... годах после 28 февраля он покажет
+		//несуществующее 29-е, и дальше часы отставали бы на день. Переводим на 1 марта.
+		//(Если часы были выключены весь этот день, DS3231 на батарейке пройдёт его сам,
+		//и дату придётся поправить вручную.)
+		if (DS3231.month == 0x02 && DS3231.date == 0x29 && !Is_Leap_Year(Current_Year())) {
+			DS3231_Write_Date(0x01, 0x03);
+			DS3231_Get_Data();		//Сразу показываем исправленную дату
+		}
 		
 //================================================		OVERHEAT TEST		================================================//	
 		//Temp_Test();
@@ -429,37 +480,8 @@ int main(void)
 		//Производим фильтрацию значения освещенности
 		adc_value = ADC_filter(adc_value);
 		
-		//uint8_t koef = 1;
-		//uint16_t h = (uint16_t)D.h_all;
-		//uint32_t adc_diff = (h>230 ? (h<330 ? (h-230)*koef : 100*koef) : (h<40 ? 100*koef : (h<140 ? (140-h)*koef : koef)));
-		//adc_value = adc_value - (uint32_t)(adc_value * D.v_all*hsv_v_increase*test2*(D.h_all>240 ? (D.h_all<300 ? (D.h_all-240)*koef : 60*koef) : (D.h_all<60 ? D.h_all*koef : 1)));
-		uint32_t adc_min = S.ADC_min+S.leds_min;// + adc_diff;
-		uint32_t adc_max = S.ADC_max+S.leds_max*2;// + adc_diff;
-		
-		//adc_value = adc_value - adc_diff;
-		if (adc_value > adc_max) adc_value = adc_max;
-		if (adc_value < adc_min) adc_value = adc_min;
-		
-		light = S.ADC_min < S.ADC_max ? (((float)(adc_value - adc_min))/(adc_max - adc_min)) : 0.0;
-		
-		//Изменить яркость в соответствии с освещенностью
-		
-		D.LEDS_max = S.leds_max == 0 ? 0.0 : (float)(0.99/(10-S.leds_max));
-		D.LEDS_min = S.leds_min == 0 ? 0.0 : (float)(0.99/(10-S.leds_min));
-		test2 = ((D.LEDS_max - D.LEDS_min)*light) + D.LEDS_min;
-		//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
-		//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
-		D.v_all = hsv_v_increase*test2*D.v_noise;
-		
-		
-		BRG_max = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_max/10.0 + 0.1)) + BRG_MIN;
-		BRG_min = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_min/10.0 + 0.1)) + BRG_MIN;
-		test = (uint8_t)((BRG_max - BRG_min)*light) + BRG_min;
-
-		//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —
-		//раньше здесь стоял Chg_BRG_All(test), который каждый круг сбивал мигание курсора
-		//в настройках и яркость эффекта шума, выставленные прерыванием.
-		D.brg_all = test;
+		//Яркость ламп и подсветки по освещенности
+		Light_Update();
 
 		//Обновляем подсветку
 		Set_LEDs();
@@ -943,12 +965,9 @@ int main(void)
 					int8_t DD = D.Lamp[1].Num*10 + D.Lamp[2].Num;
 					int8_t MM = D.Lamp[3].Num*10 + D.Lamp[4].Num;
 					
-					//определим количество дней в текущем месяце
-					int8_t days_max = ((MM < 8 ? MM : MM+1)%2 ? 31 : 30);
-					//Проверяем текущий год
-					uint32_t year = S.centuary*100 + BCD_to_Dec(DS3231.year);
-					//Проверяем, не високосный ли год
-					if (MM == 2) days_max = ((BCD_to_Dec(DS3231.year)%4==0 && year!=2100 && year!=2200 && year!=2300) ? 29 : 28);
+					//определим количество дней в текущем месяце (с учётом високосного года)
+					uint16_t year = Current_Year();
+					int8_t days_max = Days_In_Month(MM, year);
 					
 					//Определяем направление изменения + или -
 					//При очень большой скорости нажатий прибаляем количество дней	текущего месяца
@@ -961,9 +980,7 @@ int main(void)
 						DD = (DD+diff > days_max ? 1 : (DD+diff < 1 ? days_max : DD+diff));
 					else {
 						//определим количество дней в новом месяце
-						days_max = ((MM < 8 ? MM : MM+1)%2 ? 31 : 30);
-						//Проверяем, не високосный ли год
-						if (MM == 2) days_max = ((BCD_to_Dec(DS3231.year)%4==0 && year!=2100 && year!=2200 && year!=2300) ? 29 : 28);
+						days_max = Days_In_Month(MM, year);
 						DD = (MM < MM_prew ? (MM == 1 ? 1 : days_max) : ((MM == 12 && MM_prew == 1) ? days_max : 1));
 					}
 					
@@ -992,7 +1009,7 @@ int main(void)
 					//Определяем направление изменения + или -
 					//diff = Get_Click_Diff(1, 10, 50);
 					int32_t XXXX_new = XXXX + Get_Click_Diff(1, 10, 50);
-					XXXX = (XXXX_new > 2399 ? 2399 : (XXXX_new < 2000 ? 2000 : XXXX_new));
+					XXXX = (XXXX_new > 9999 ? 9999 : (XXXX_new < 2000 ? 2000 : XXXX_new));	//Было до 2399
 					
 					//Выводим новые значения на дисплей
 					D.Lamp[1].Num = XXXX/1000;				//Xxxx
@@ -2362,6 +2379,27 @@ void BCD_to_Display(uint8_t data1, uint8_t data2){
 		*/
 	//}
 }
+//================================================		КАЛЕНДАРЬ		================================================//
+//Год хранится в двух местах: последние две цифры — в DS3231 (00..99), век — в настройках
+//S.centuary (20..99). Вместе это годы 2000..9999 — столько помещается на четыре лампы.
+
+//Високосный ли год по григорианскому календарю: кратен 4, но не 100, либо кратен 400
+//(2000 и 2400 — високосные, 2100, 2200, 2300 — нет)
+bool Is_Leap_Year(uint16_t year){
+	return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+//Число дней в месяце (1..12)
+uint8_t Days_In_Month(uint8_t month, uint16_t year){
+	if (month == 2) return Is_Leap_Year(year) ? 29 : 28;
+	return ((month < 8 ? month : month + 1) % 2) ? 31 : 30;
+}
+
+//Текущий год целиком: век из настроек + две цифры из DS3231
+uint16_t Current_Year(void){
+	return S.centuary * 100 + BCD_to_Dec(DS3231.year);
+}
+
 uint8_t BCD_to_Dec(uint8_t data){
 	return ((data >> 4) * 10 + (data & 0x0F));
 }
@@ -3089,9 +3127,11 @@ void Set_Dots(void){
 	switch (D.menu){
 		case TIME:
 			if(D.state==BROWSING){
-				/*
-				//Если оба будильника отключены и установлен скрытый эффект бегущих секунд - включаем его
-				if(DS3231_A_I[0] == 0 && DS3231_A_I[1] == 0 && S.effect_seconds && (~DS3231.control & DS3231_FLAG_A1IE) && 
+				//Скрытый эффект «бегущих секунд»: точки в лампах за минуту заполняются слева направо,
+				//по одной каждые ~7,5 с. Включается и выключается, если при подаче питания зажать обе
+				//кнопки. Работает, только когда оба будильника выключены: крайние точки (1-й и 4-й
+				//ламп) иначе показывают состояние будильников.
+				if(DS3231_A_I[0] == 0 && DS3231_A_I[1] == 0 && S.effect_seconds && (~DS3231.control & DS3231_FLAG_A1IE) &&
 					(~DS3231.control & DS3231_FLAG_A2IE) && Alarm[0].state==0 && Alarm[1].state==0) {
 
 					if(seconds < 7) d[2] = 1;
@@ -3099,11 +3139,10 @@ void Set_Dots(void){
 					else if(seconds < 22) d[2]=d[3]=d[4] = 1;
 					else if(seconds < 30) d[2]=d[3]=d[4]=d[5] = 1;
 					else if(seconds < 37) d[2]=d[3]=d[4]=d[5]=d[6] = 1;
-					else if(seconds < 48) d[2]=d[3]=d[4]=d[5]=d[6]=d[7] = 1;
+					else if(seconds < 45) d[2]=d[3]=d[4]=d[5]=d[6]=d[7] = 1;	//Было 48 — опечатка, шаг 7,5 с
 					else if(seconds < 52) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8] = 1;
 					else d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 1;
 				}
-				*/
 
 				//Эффекты разделительных точек
 				if ((S.effect_dots==1 && seconds%2==0) || (S.effect_dots==2 && DS3231.mseconds<500) || S.effect_dots>=3) {
@@ -3303,13 +3342,16 @@ void Set_Default(void){
 	}
 }
 
-void Check_All_Data(void){
+//Проверка настроек из флеша: только сравнения, без DS3231 и без пауз, поэтому выполняется
+//ещё до включения ламп. Неверные значения заменяются заводскими. Возвращает true, если
+//что-то пришлось исправить — тогда Check_All_Data() сохранит настройки и подаст сигнал.
+bool Check_Settings(void){
 //================================================		ПРОВЕРКА ВСЕХ ПАРАМЕТРОВ	================================================//
 	//get fresh data
 	FLASH_ReadSettings();
 	bool mistake_flag = 0;
 
-	if(S.centuary >= 24 || S.centuary < 20) {
+	if(S.centuary > 99 || S.centuary < 20) {		//Годы 2000..9999
 		S.centuary = 20;
 		mistake_flag = 1;
 	}
@@ -3381,20 +3423,43 @@ void Check_All_Data(void){
 		S.Timer.melody = TIMER_DEFAULT_MELODY;	//Миссия невыполнима
 		mistake_flag = 1;
 	}
-	
+
+	for(uint8_t i=0; i<2; i++) {
+		if(S.Alarm[i].melody > SONG_LAST){
+			S.Alarm[i].melody = 0;
+			mistake_flag = 1;
+		}
+		if(S.Alarm[i].volume > 9 || S.Alarm[i].volume == 0){
+			S.Alarm[i].volume = 9;
+			mistake_flag = 1;
+		}
+		if(S.Alarm[i].duration > 20 || S.Alarm[i].duration == 0){
+			S.Alarm[i].duration = 3;
+			mistake_flag = 1;
+		}
+		if(S.Alarm[i].repeats > 30){
+			S.Alarm[i].repeats = 2;
+			mistake_flag = 1;
+		}
+		if(S.Alarm[i].interval > 60){
+			S.Alarm[i].interval = 5;
+			mistake_flag = 1;
+		}
+	}
+	return mistake_flag;
+}
+
+//Вторая часть проверки при старте — уже при горящих лампах: калибровка датчика света
+//кнопками, будильники в DS3231 (медленно: после каждой записи пауза 5 мс), сохранение
+//исправленных настроек и формат времени. mistake_flag — результат Check_Settings().
+void Check_All_Data(bool mistake_flag){
 	Timer.melody_counter = TIMER_STOP;
-	
+
 	Timer.melody_00 = (S.Timer.melody == 0 ? TIMER_DEFAULT_MELODY : S.Timer.melody);
 
-	//Подготавливаем отфильтрованное значение освещенности
-	for (uint8_t i=0; i<ADC_BUF; i++){
-		HAL_Delay(2);
-		//Получаем значение освещенности
-		adc_value = (uint32_t) HAL_ADC_GetValue(&hadc1);
-		//Производим фильтрацию значения освещенности
-		adc_value = ADC_filter((uint16_t)adc_value);
-	}
-			
+	//Отфильтрованное значение освещенности уже подготовил Light_Init() — раньше здесь
+	//было 50 замеров через HAL_Delay(2), около 125 мс
+
 	//Если при включении зажаты обе кнопки - включаем эффект секунд
 	if (HAL_GPIO_ReadPin(GPIOA, Button_1_Pin) == GPIO_PIN_RESET && HAL_GPIO_ReadPin(GPIOA, Button_2_Pin) == GPIO_PIN_RESET){
 		//Разрешаем эффект бегущих секунд
@@ -3423,27 +3488,8 @@ void Check_All_Data(void){
 		//Устанавливаем срабатывание будильника по времени.
 		DS3231_Alarm_Every_Time(i, DS3231_A_I[i]);
 
-		if(S.Alarm[i].melody > SONG_LAST){
-			S.Alarm[i].melody = 0;
-			mistake_flag = 1;
-		}
-		if(S.Alarm[i].volume > 9 || S.Alarm[i].volume == 0){
-			S.Alarm[i].volume = 9;
-			mistake_flag = 1;
-		}
-		if(S.Alarm[i].duration > 20 || S.Alarm[i].duration == 0){
-			S.Alarm[i].duration = 3;
-			mistake_flag = 1;
-		}
-		if(S.Alarm[i].repeats > 30){
-			S.Alarm[i].repeats = 2;
-			mistake_flag = 1;
-		}
-		if(S.Alarm[i].interval > 60){
-			S.Alarm[i].interval = 5;
-			mistake_flag = 1;
-		}
-		
+		//(Проверка S.Alarm[i] перенесена в Check_Settings())
+
 		//Проверяем истинность значения мелодии
 		DS3231_Get_Melody(i);	
 		Reset_Alarm(i);
@@ -3598,8 +3644,8 @@ void Set_Time(void){
 }
 
 void Set_Date(void){
-	DS3231_Write_Byte(DS3231_DATE,D.Lamp[1].Num<<4 | D.Lamp[2].Num);	
-	DS3231_Write_Byte(DS3231_MONTH,(D.Lamp[3].Num<<4 | D.Lamp[4].Num) | (DS3231._month & DS3231_FLAG_CENTURY));
+	//День и месяц одной записью (бит века сохраняется внутри DS3231_Write_Date)
+	DS3231_Write_Date(D.Lamp[1].Num<<4 | D.Lamp[2].Num, D.Lamp[3].Num<<4 | D.Lamp[4].Num);
 }
 
 void Set_Year(void){
@@ -3613,7 +3659,11 @@ void Set_Year(void){
 	DS3231_Write_Byte(DS3231_YEAR, (D.Lamp[3].Num<<4) | D.Lamp[4].Num);	//Write year
 	//reset centuary flag
 	DS3231_Write_Byte(DS3231_MONTH, DS3231._month & ~DS3231_FLAG_CENTURY);
-}	
+	//Если сейчас 29 февраля, а новый год не високосный — такой даты нет, переносим на 28-е
+	uint16_t year = D.Lamp[1].Num*1000 + D.Lamp[2].Num*100 + D.Lamp[3].Num*10 + D.Lamp[4].Num;
+	if (DS3231.month == 0x02 && DS3231.date == 0x29 && !Is_Leap_Year(year))
+		DS3231_Write_Byte(DS3231_DATE, 0x28);
+}
 
 void Set_LEDs(void){
 	//Если находимся в режиме настройки параметров
@@ -3743,6 +3793,58 @@ void Set_Default_Octave(void){
 	Set_Octave(56,2);
 	Set_Octave(69,2);
 	Set_Octave(80,2);
+}
+
+//Яркость ламп (D.brg_all, BRG_min, BRG_max) и подсветки (D.v_all) по освещённости adc_value.
+//Вынесено из основного цикла, чтобы посчитать яркость ещё при запуске, до включения ламп.
+//Ограничение значения делается на копии: сам adc_value остаётся как есть, по нему
+//калибруют датчик кнопками при включении (Check_All_Data).
+void Light_Update(void){
+	uint32_t adc = adc_value;
+	//uint8_t koef = 1;
+	//uint16_t h = (uint16_t)D.h_all;
+	//uint32_t adc_diff = (h>230 ? (h<330 ? (h-230)*koef : 100*koef) : (h<40 ? 100*koef : (h<140 ? (140-h)*koef : koef)));
+	//adc_value = adc_value - (uint32_t)(adc_value * D.v_all*hsv_v_increase*test2*(D.h_all>240 ? (D.h_all<300 ? (D.h_all-240)*koef : 60*koef) : (D.h_all<60 ? D.h_all*koef : 1)));
+	uint32_t adc_min = S.ADC_min+S.leds_min;// + adc_diff;
+	uint32_t adc_max = S.ADC_max+S.leds_max*2;// + adc_diff;
+	
+	//adc_value = adc_value - adc_diff;
+	if (adc > adc_max) adc = adc_max;
+	if (adc < adc_min) adc = adc_min;
+	
+	light = S.ADC_min < S.ADC_max ? (((float)(adc - adc_min))/(adc_max - adc_min)) : 0.0;
+	
+	//Изменить яркость в соответствии с освещенностью
+	
+	D.LEDS_max = S.leds_max == 0 ? 0.0 : (float)(0.99/(10-S.leds_max));
+	D.LEDS_min = S.leds_min == 0 ? 0.0 : (float)(0.99/(10-S.leds_min));
+	test2 = ((D.LEDS_max - D.LEDS_min)*light) + D.LEDS_min;
+	//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
+	//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
+	D.v_all = hsv_v_increase*test2*D.v_noise;
+	
+	
+	BRG_max = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_max/10.0 + 0.1)) + BRG_MIN;
+	BRG_min = (uint8_t)((BRG_MAX - BRG_MIN)*(S.brg_min/10.0 + 0.1)) + BRG_MIN;
+	test = (uint8_t)((BRG_max - BRG_min)*light) + BRG_min;
+
+	//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —
+	//раньше здесь стоял Chg_BRG_All(test), который каждый круг сбивал мигание курсора
+	//в настройках и яркость эффекта шума, выставленные прерыванием.
+	D.brg_all = test;
+}
+
+//Освещённость при старте: 16 замеров подряд (АЦП работает непрерывно, ~42 мкс на замер,
+//всего меньше 1 мс) вместо прежних 50 замеров через 2 мс (~125 мс). Их средним заполняется
+//фильтр, поэтому яркость ламп верна уже в первом кадре, без вспышки на полную яркость.
+void Light_Init(void){
+	uint32_t sum = 0;
+	for (uint8_t i = 0; i < 16; i++) {
+		HAL_ADC_PollForConversion(&hadc1, 2);
+		sum += HAL_ADC_GetValue(&hadc1);
+	}
+	for (uint8_t i = 0; i < ADC_BUF; i++) adc_value = ADC_filter((uint16_t)(sum / 16));
+	Light_Update();
 }
 
 uint16_t ADC_filter (uint16_t adc_v) {

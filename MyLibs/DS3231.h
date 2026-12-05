@@ -125,6 +125,7 @@ typedef struct
 }	DS3231_Struct_TypeDef;
 
 void DS3231_Write_Byte(uint8_t address, uint8_t data);
+void DS3231_Write_Date(uint8_t date_bcd, uint8_t month_bcd);	//День и месяц одной записью
 
 void DS3231_Init(void);
 
