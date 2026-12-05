@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #define SONG_COUNT      100
-#define SONG_SYS_COUNT  12
+#define SONG_SYS_COUNT  14
 #define PAUSE_SYS_COUNT 2
 
 extern const uint8_t * const song[SONG_COUNT];

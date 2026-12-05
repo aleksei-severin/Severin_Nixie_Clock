@@ -45,12 +45,23 @@
 //Номер мелодии выводится на две лампы, поэтому больше 99 быть не может
 _Static_assert(SONG_COUNT <= 100, "song[]: номер мелодии выводится двумя цифрами, максимум 99");
 //Системных звуков и пауз должно хватать на все номера, которые использует прошивка
-_Static_assert(SONG_SYS_COUNT > SONG_GOTO_TIMER, "song_sys[]: не хватает системных звуков из main.h");
+_Static_assert(SONG_SYS_COUNT > SONG_PREV_PARAM, "song_sys[]: не хватает системных звуков из main.h");
 _Static_assert(PAUSE_SYS_COUNT >= 2, "pause_sys[]: нужны паузы 0 и 1");
 
 //Мелодия таймера по умолчанию
 #define TIMER_DEFAULT_MELODY	79		//«Миссия невыполнима» (MISSION)
 _Static_assert(TIMER_DEFAULT_MELODY <= SONG_LAST, "TIMER_DEFAULT_MELODY за пределами song[]");
+
+//Время будильников после прошивки (Set_Default): I — 8:00, II — 9:30
+#define A0_DEFAULT_HOURS		8
+#define A0_DEFAULT_MINUTES	0
+#define A1_DEFAULT_HOURS		9
+#define A1_DEFAULT_MINUTES	30
+_Static_assert(A0_DEFAULT_HOURS < 24 && A0_DEFAULT_MINUTES < 60 &&
+               A1_DEFAULT_HOURS < 24 && A1_DEFAULT_MINUTES < 60, "время будильника по умолчанию");
+
+//Максимальная громкость (шкала 0..9): с ней после прошивки играет SONG_FIRST_START
+#define VOLUME_MAX					9
 
 /* USER CODE END PD */
 
@@ -521,7 +532,7 @@ int main(void)
 								Reset_Alarm(i);
 								DS3231_Alarm_Every_Time(i,DS3231_A_I[i]);
 								//Воспроизводим короткую мелодию
-								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, 0);
+								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, SYS_OCTAVE);
 							}
 						}
 					}
@@ -554,7 +565,7 @@ int main(void)
 								//Возвращаем режим Alarm when hours, minutes, and seconds match
 								DS3231_Alarm_Every_Time(i,DS3231_A_I[i]);
 								//Воспроизводим короткую мелодию
-								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, 0);
+								Play_Music(PLAY_SYSTEM, SONG_A_RESET, S.Alarm[i].volume, SYS_OCTAVE);
 							}
 						}
 					}
@@ -571,7 +582,8 @@ int main(void)
 					D.state = SETTINGS;
 					//Иначе ходим по параметрам
 				} else if(A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS) {
-					Play_Music(PLAY_SYSTEM, SONG_NEXT_PARAM, S.volume_menu, 1);
+					//Правая кнопка — шаг вперёд, интонация вверх; левая — назад, интонация вниз
+					Play_Music(PLAY_SYSTEM, A.Button[R_BUTTON].state == SHORT_PRESS ? SONG_NEXT_PARAM : SONG_PREV_PARAM, S.volume_menu, SYS_OCTAVE);
 					Effect_Request();
 					Show_Menu(A.Button[R_BUTTON].state == SHORT_PRESS ? 1 : -1);
 					Buttons_Reset();
@@ -601,22 +613,22 @@ int main(void)
 						Timer.melody_counter = TIMER_START;
 						S.Timer.minutes = Timer.minutes;
 						S.Timer.seconds = Timer.seconds;
-						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 						//Если 00:00 - выходим из таймера
 					} else {
 						Timer.melody_counter = TIMER_STOP;
 						/*if(S.timer_melody == 0 && timer_seconds == 0 && timer_minutes == 0) {
 							timer_melody_00 = timer_melody_00+1 > SONG_LAST ? 1 : timer_melody_00+1;
 						}*/
-						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
+						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, SYS_OCTAVE);
 						Display_Switch(TIME, BROWSING);
 					}
 				//В любом другом режиме - переходим в настройки
 				} else {
 					FLASH_ReadSettings();    		//Get fresh settings from FLASH
 					
-					//Если перешли в меню настройки - играем музыку Intel
-					Play_Music(PLAY_SYSTEM, SONG_GOTO_SETTINGS, S.volume_menu, 1);
+					//Если перешли в меню настройки - играем звук входа в настройки
+					Play_Music(PLAY_SYSTEM, SONG_GOTO_SETTINGS, S.volume_menu, SYS_OCTAVE);
 					
 					//Зашли в настройку времени
 					if(D.menu == TIME){
@@ -662,7 +674,7 @@ int main(void)
 					//Если находились в основном меню или в меню другого будильника - переходим в меню I или II будильника
 					if ((D.menu >= TIME && D.menu <= SETS9) || (Alarm_Number != ((D.menu >= A0_TIME && D.menu <= A0_INTERVAL) ? 0 : 1))) {
 						Display_Switch(Alarm_Number == 0 ? A0_TIME : A1_TIME, BROWSING);
-						Play_Music(PLAY_SYSTEM, SONG_GOTO_ALARM, S.volume_menu, 1);
+						Play_Music(PLAY_SYSTEM, SONG_GOTO_ALARM, S.volume_menu, SYS_OCTAVE);
 					//Если находились в меню I или II будильника - включаем / отключаем I или II будильник
 					} else {
 
@@ -671,12 +683,12 @@ int main(void)
 						if (DS3231.control & FLAG_AIE){
 							DS3231_Alarm_Every_Time(Alarm_Number, 0);
 							DS3231_A_I[Alarm_Number] = 0;
-							Play_Music(PLAY_SYSTEM, SONG_A_OFF, S.volume_menu, 2);
+							Play_Music(PLAY_SYSTEM, SONG_A_OFF, S.volume_menu, SYS_OCTAVE);
 						//Включить будильник
 						}	else	{
 							DS3231_Alarm_Every_Time(Alarm_Number, 1);
 							DS3231_A_I[Alarm_Number] = 1;
-							Play_Music(PLAY_SYSTEM, SONG_A_ON, S.volume_menu, 2);
+							Play_Music(PLAY_SYSTEM, SONG_A_ON, S.volume_menu, SYS_OCTAVE);
 						}
 						//обнуляем все счетчики и выходим
 						Reset_Alarm(Alarm_Number);
@@ -692,7 +704,7 @@ int main(void)
 				//Запрос эффекта смены цифр теперь делает Display_Switch() вместе со сменой меню
 				//Если находимся в главном меню - запускаем настройку таймера
 				if(D.menu == TIME) {
-					Play_Music(PLAY_SYSTEM, SONG_GOTO_TIMER, S.volume_menu, 1);
+					Play_Music(PLAY_SYSTEM, SONG_GOTO_TIMER, S.volume_menu, SYS_OCTAVE);
 					//S.timer_melody_counter = TIMER_STOP;
 					Display_Switch(TIMER, SETTINGS);
 					Timer.minutes = S.Timer.minutes;
@@ -704,7 +716,7 @@ int main(void)
 					if(D.menu == TIMER && S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					//S.timer_melody_counter = TIMER_STOP;
 					Display_Switch(TIME, BROWSING);
-					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
+					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, SYS_OCTAVE);
 				}
 				Buttons_Reset();
 			}
@@ -745,13 +757,13 @@ int main(void)
 						if(S.Timer.melody == 0 && Timer.seconds == 0 && Timer.minutes == 0) {
 							Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 						}
-						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
+						Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, SYS_OCTAVE);
 						Buttons_Reset();
 					}
 					
 					if ((A.both_press == SHORT_PRESS || Timer.melody_counter > TIMER_STOP) && (XX != 0 || YY != 0)) {
 						if (A.both_press == SHORT_PRESS) {
-							Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+							Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 							S.Timer.minutes = XX;
 							S.Timer.seconds = YY;
 							Buttons_Reset();
@@ -806,7 +818,7 @@ int main(void)
 						if (D.menu == TIME) Set_Time();
 						else Set_Alarm(Alarm_Number);
 						
-						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 						Buttons_Reset();
 						//Выходим в режим просмотра
 						D.state = BROWSING;
@@ -859,7 +871,7 @@ int main(void)
 						
 						//Экономим ресурс FLASH, если значение не изменено
 						if(S.Alarm[Alarm_Number].melody == a_melody){
-							Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+							Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 							Buttons_Reset();
 							//Выходим в режим просмотра
 							D.state = BROWSING;							
@@ -888,7 +900,7 @@ int main(void)
 						//Выводим новые значения на дисплей
 						D.Lamp[4].Num = a_volume;
 						//Воспроизводим мелодию для определения громкости
-						Play_Music(PLAY_SYSTEM, SONG_FIRST_START, a_volume, 1);
+						Play_Music(PLAY_SYSTEM, SONG_FIRST_START, a_volume, SYS_OCTAVE);
 					}
 					//При нажатии обеих кнопок сохраняем настройки и никуда не переходим
 					if (A.both_press == SHORT_PRESS)	{
@@ -996,7 +1008,7 @@ int main(void)
 					//При нажатии обеих кнопок сохраняем настройки и никуда не переходим
 					if (A.both_press == SHORT_PRESS)	{
 						Set_Date();
-						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 						Buttons_Reset();
 						
 						//Выходим в режим просмотра
@@ -1023,7 +1035,7 @@ int main(void)
 					//При нажатии обеих кнопок сохраняем настройки и никуда не переходим
 					if (A.both_press == SHORT_PRESS)	{
 						Set_Year();
-						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 						Buttons_Reset();
 						
 						//Выходим в режим просмотра
@@ -1162,7 +1174,7 @@ int main(void)
 							if (S.time_format==0) Set_Time_Format(0,0,0);
 							else Set_Time_Format(1,1,1);
 						}
-						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+						Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 						Buttons_Reset();
 						//Выходим в режим просмотра
 						D.state = BROWSING;
@@ -1262,7 +1274,7 @@ int main(void)
 				HAL_Delay(2);
 				//Read fresh settings from FLASH 
 				FLASH_ReadSettings();
-				Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, 2);
+				Play_Music(PLAY_SYSTEM, SONG_SAVE, S.volume_menu, SYS_OCTAVE);
 				
 				Buttons_Reset();
 				
@@ -1283,7 +1295,7 @@ int main(void)
 						Timer.melody_00 = Timer.melody_00+1 > SONG_LAST ? 1 : Timer.melody_00+1;
 					}
 					Buttons_Reset();
-					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, 0);
+					Play_Music(PLAY_SYSTEM, SONG_EXIT, S.volume_menu, SYS_OCTAVE);
 				}
 				//Calculate LEDs rainbow period
 				delay_hue_user = RAINBOW_PERIOD(S.rainbow_period);
@@ -2863,7 +2875,8 @@ int8_t Get_Click_Diff(uint8_t diff_slow, uint8_t diff_fast, uint8_t diff_turbo){
 		(D.menu != A0_MELODY && D.menu != A1_MELODY && D.menu != SETS1 &&	\
 		D.menu != A0_VOLUME && D.menu != A1_VOLUME &&	\
 		Alarm[0].state < 2 && Alarm[1].state < 2))
-		Play_Music(PLAY_SYSTEM, SONG_TAP, S.volume_menu, 1);
+		//Правая кнопка (+) — интонация вверх, левая (-) — вниз
+		Play_Music(PLAY_SYSTEM, A.Button[R_BUTTON].state == SHORT_PRESS ? SONG_TAP : SONG_TAP_DOWN, S.volume_menu, SYS_OCTAVE);
 		
 	//Определяем направление изменения + или -
 	int8_t diff = (A.Button[R_BUTTON].state == SHORT_PRESS ? diff_slow : (A.Button[L_BUTTON].state == SHORT_PRESS ? -diff_slow : 0));
@@ -3366,6 +3379,16 @@ void Set_Default(void){
 		
 		DS3231_Set_Time();
 
+		//Время будильников по умолчанию (раньше оставалось 00:00). Формат 24 часа, как и у
+		//времени; биты A1M1..A1M3 и A2M2, A2M3 = 0 — срабатывание по часам и минутам.
+		//Регистры даты будильников не трогаем: в них номер мелодии (DS3231_Set_Melody ниже).
+		//Включены будильники или нет, не меняется: это бит A1IE/A2IE в DS3231 (см. DS3231_Init).
+		DS3231_Write_Byte(DS3231_A1_SECONDS, 0x00);
+		DS3231_Write_Byte(DS3231_A1_MINUTES, Dec_to_BCD(A0_DEFAULT_MINUTES));
+		DS3231_Write_Byte(DS3231_A1_HOURS, Dec_to_BCD(A0_DEFAULT_HOURS));
+		DS3231_Write_Byte(DS3231_A2_MINUTES, Dec_to_BCD(A1_DEFAULT_MINUTES));
+		DS3231_Write_Byte(DS3231_A2_HOURS, Dec_to_BCD(A1_DEFAULT_HOURS));
+
 		S.centuary = BUILD_YEAR/100;	//set system century by default
 		S.time_format = 0;						//24 format by default
 		S.effect_dots = 1;//////1						//DotState are flashing 1Hz
@@ -3406,7 +3429,7 @@ void Set_Default(void){
 		
 		FLASH_WriteSettings();		//Write fresh settings to FLASH	
 		HAL_Delay(5);
-		Play_Music(PLAY_SYSTEM, SONG_FIRST_START, 1, 1);
+		Play_Music(PLAY_SYSTEM, SONG_FIRST_START, VOLUME_MAX, SYS_OCTAVE);	//Было 1 — почти не слышно
 	//Если это включение не после Reset - запускаем проверку
 	}
 }
@@ -3575,7 +3598,7 @@ void Check_All_Data(bool mistake_flag){
 		HAL_Delay(2);
 		FLASH_WriteSettings();		//Write fresh settings to FLASH
 		HAL_Delay(2);
-		Play_Music(PLAY_SYSTEM, SONG_ERROR, S.volume_menu, 1);
+		Play_Music(PLAY_SYSTEM, SONG_ERROR, S.volume_menu, SYS_OCTAVE);
 	}
 	
 	//Проверяем формат времени
