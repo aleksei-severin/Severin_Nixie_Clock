@@ -11,7 +11,8 @@ void ws2812_init(void)
 {
   uint32_t i;
 	for(i = 0; i<RESET_SLOTS_BEGIN; i++) LEDbuffer[i] = 0;
-  for(i = RESET_SLOTS_BEGIN; i<LED_BUFFER_SIZE; i++) LEDbuffer[i] = WS2812_LOW;
+  for(i = RESET_SLOTS_BEGIN; i<RESET_SLOTS_BEGIN + LED_DATA_SIZE; i++) LEDbuffer[i] = WS2812_LOW;
+	for(; i<LED_BUFFER_SIZE; i++) LEDbuffer[i] = WS2812_RESET;		//Ноль после данных, см. RESET_SLOTS_END
 }
 /*
 RgbColor HsvToRgb(HsvColor hsv)
@@ -244,7 +245,7 @@ void fillBufferBlack(void) {
 		LEDbuffer[buffIndex] = WS2812_LOW;
 		buffIndex++;
 	}
-	LEDbuffer[buffIndex] = WS2812_LOW;
+	LEDbuffer[buffIndex] = WS2812_RESET;		//Слот после данных (RESET_SLOTS_END); раньше эта запись выходила за буфер
 	buffIndex++;
 //	for (index = 0; index < RESET_SLOTS_END; index++) {
 //		LEDbuffer[buffIndex] = 0;
@@ -265,7 +266,7 @@ void fillBufferWhite(void) {
 		LEDbuffer[buffIndex] = WS2812_HIGH;
 		buffIndex++;
 	}
-	LEDbuffer[buffIndex] = WS2812_LOW;
+	LEDbuffer[buffIndex] = WS2812_RESET;		//Слот после данных (RESET_SLOTS_END); раньше эта запись выходила за буфер
 	buffIndex++;
 //	for (index = 0; index < RESET_SLOTS_END; index++) {
 	//	LEDbuffer[buffIndex] = 0;

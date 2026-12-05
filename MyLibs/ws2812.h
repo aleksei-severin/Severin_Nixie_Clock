@@ -11,9 +11,15 @@
 #define TIMER_PERIOD										90//(TIMER_CLOCK_FREQ / WS2812_FREQ)
 #define LED_NUMBER											4					// how many LEDs the MCU should control?
 #define LED_DATA_SIZE										LED_NUMBER * 24
-#define RESET_SLOTS_BEGIN								1000
-#define RESET_SLOTS_END									1000
-#define LED_BUFFER_SIZE									RESET_SLOTS_BEGIN + LED_DATA_SIZE
+//Слот — один период TIM3: 101 такт при 72 МГц = 1,4 мкс.
+//Сброс (низкий уровень) перед кадром: WS2812B новых версий требуют не меньше 280 мкс,
+//240 слотов = 337 мкс. Было 1000 слотов = 1,4 мс и 2 КБ ОЗУ.
+#define RESET_SLOTS_BEGIN								240
+//Один нулевой слот после данных: когда DMA закончит, ШИМ продолжает выдавать последнее
+//значение CCR. Раньше это был последний бит данных, линия не опускалась в ноль, и цвет
+//применялся только со следующим кадром. Теперь линия после кадра остаётся в нуле.
+#define RESET_SLOTS_END									1
+#define LED_BUFFER_SIZE									(RESET_SLOTS_BEGIN + LED_DATA_SIZE + RESET_SLOTS_END)
 #define WS2812_HIGH											60				// WS2812's zero high time is long about one third of the period
 #define WS2812_LOW											26		// WS2812's one high time is long about two thirds of the period
 #define WS2812_RESET										0

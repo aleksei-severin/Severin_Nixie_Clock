@@ -47,7 +47,9 @@ extern "C" {
 #define htim4InitPeriod				70//125//30
 #define htim4InitPrescaler		71//35//54//48
 #define APB1_Timer_Clock_Hz 	72000000
-#define takts4mc							(APB1_Timer_Clock_Hz/htim4InitPeriod/htim4InitPrescaler/1000) 	//18
+//Тиков TIM4 на 1 мс. Таймер делит на (PSC + 1) и (ARR + 1): 72 МГц / 72 / 71 = 14,08 кГц.
+//Целая часть — 14, как и по прежней формуле без +1, так что значение не изменилось.
+#define takts4mc							(APB1_Timer_Clock_Hz/(htim4InitPeriod + 1)/(htim4InitPrescaler + 1)/1000) 	//14
 //================================================        УРОВНИ МЕНЮ        ================================================//
 enum {	
 	BROWSING = 0,

@@ -396,8 +396,7 @@ int main(void)
 	
 	Buttons_Reset();
 
-	HAL_TIM_Base_Start(&htim4);
-	HAL_TIM_Base_Start_IT(&htim4);
+	HAL_TIM_Base_Start_IT(&htim4);		//Раньше перед ним стоял ещё и HAL_TIM_Base_Start(): TIM4 запускался дважды
 	HV(1);
 	//Сторожевой таймер запускаем последним: до этого места старт может идти
 	//долго (опрос DS3231, мелодия первого запуска), а дальше его сбрасывает основной цикл
@@ -609,7 +608,7 @@ int main(void)
 							}
 						}
 					//Зашли в настройку будильника
-					} else if (D.menu == A0_TIME || D.menu == A0_TIME){
+					} else if (D.menu == A0_TIME || D.menu == A1_TIME){	//Раньше здесь дважды было A0_TIME
 						uint8_t Alarm_Number = D.menu == A0_TIME ? 0 : 1;
 						
 						//Если формат времени 24 часовой
@@ -1361,13 +1360,17 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_9;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_1CYCLE_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_239CYCLES_5;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
   }
   /* USER CODE BEGIN ADC1_Init 2 */
-
+	//Время выборки 239,5 такта (было 1,5): датчик света подключён через делитель
+	//с R26 = 10 кОм, и за 1,5 такта (0,25 мкс при 6 МГц) конденсатор выборки АЦП не
+	//успевал зарядиться — показания были заниженными и шумными. Теперь ~40 мкс.
+	//Калибровка АЦП перед первым запуском (по RM0008 её делают после каждого включения).
+	HAL_ADCEx_Calibration_Start(&hadc1);
   /* USER CODE END ADC1_Init 2 */
 
 }
@@ -1429,7 +1432,7 @@ static void MX_SPI2_Init(void)
   hspi2.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi2.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi2.Init.NSS = SPI_NSS_SOFT;
-  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;
+  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_64;
   hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -1463,7 +1466,7 @@ static void MX_TIM2_Init(void)
 
   /* USER CODE END TIM2_Init 1 */
   htim2.Instance = TIM2;
-  htim2.Init.Prescaler = 288;
+  htim2.Init.Prescaler = 287;	//72 МГц / (287 + 1) = 250 кГц, ровно 4 мкс на тик (было 288: деление на 289)
   htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim2.Init.Period = 10;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -1628,7 +1631,7 @@ static void MX_GPIO_Init(void)
                           |Control_anode_3_Pin|Control_anode_1_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, SPI2_LE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, SPI2_LE_Pin, GPIO_PIN_SET);
 	
   /*Configure DS3231_RST_Pin Output Level */
   HAL_GPIO_WritePin(DS3231_RST_GPIO_Port, DS3231_RST_Pin, GPIO_PIN_SET);
@@ -1777,8 +1780,10 @@ void Effect_Noise(void){
 					//D.state = PROCESS;
 
 					
-					//получаем длительность текущего эффекта шума от 0.2 до 1.8 секунд
-					D.rand_duration = random%(4000*takts4mc) + 200*takts4mc + 2000*takts4mc/D.effect_noise;
+					//получаем длительность текущего эффекта шума: 0,2 с + случайные 0..1,6 с + 2 с / уровень шума.
+					//Раньше случайная часть считалась как random%(4000*takts4mc), но random всегда меньше
+					//1000, поэтому она давала не больше 1000 тиков — 0,07 с, и всплески были почти одинаковыми
+					D.rand_duration = (uint32_t)random * 16 / 10 * takts4mc + 200*takts4mc + 2000*takts4mc/D.effect_noise;
 					//получаем номер текущего эффекта шума 0-100
 					D.rand_noise = random % 100;
 					//получаем текущую яркость
@@ -1885,8 +1890,10 @@ void Effect_Noise(void){
 					//Когда время эффекта подошло к концу
 					if(D.rand_delay == 0 && D.rand_duration == 0){
 						//HV(DS3231.MSB_temp < OVERHEAT ? 1 : 0);
-						//Расчитываем новое время задержки
-						D.rand_delay = random%(1200*takts4mc) + 500*takts4mc;
+						//Расчитываем новое время задержки до следующего всплеска: 0,5 с + случайные 0..1,2 с.
+						//Раньше было random%(1200*takts4mc) — та же ошибка, что с длительностью: random меньше
+						//1000, и случайная часть давала не больше 0,07 с, всплески шли почти подряд
+						D.rand_delay = (uint32_t)random * 12 / 10 * takts4mc + 500*takts4mc;
 						//D.state = D.chg_status;
 						//Возвращаем исходные параметры дисплея
 						for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
@@ -2106,7 +2113,8 @@ void Dynamic_Indication(void){
 							if (D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
 							else {
 								D.Lamp[D.id].BRG_Prew++;
-								D.Lamp[D.id].E_Delay = E_DELAY/D.Lamp[D.id].BRG;/// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
+								//BRG может стать 0 из-за эффекта шума. Деление на ноль на Cortex-M3 даёт 0, проверка лишь делает это явным
+								D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG : 0;/// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
 							}
 						} else {
 							D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
@@ -2129,7 +2137,7 @@ void Dynamic_Indication(void){
 						if(D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
 						else {
 							D.Lamp[D.id].BRG_Subtraction++;
-							D.Lamp[D.id].E_Delay = E_DELAY/D.Lamp[D.id].BRG/2;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG; 
+							D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG/2 : 0;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG; 
 						}
 					//if change value complete
 					} else if (!((D.Lamp[D.id].BRG_Subtraction < D.Lamp[D.id].BRG) && (D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew))){
@@ -2143,7 +2151,7 @@ void Dynamic_Indication(void){
 							if(D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
 							else {
 								D.Lamp[D.id].BRG_Subtraction--;
-								D.Lamp[D.id].E_Delay = E_DELAY/D.Lamp[D.id].BRG/2;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
+								D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG/2 : 0;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
 							}	
 						} else {
 
@@ -3582,6 +3590,10 @@ void Set_Time(void){
 		//AM горит нижняя точка
 		else if(D.Lamp[0].Dot2_State == 0 && D.Lamp[0].Dot1_State != 0)
 			DS3231_Write_Byte(DS3231_HOURS,(D.Lamp[1].Num<<4 | D.Lamp[2].Num | DS3231_FLAG_1224) & ~DS3231_FLAG_AMPM);
+		//Обе точки в одном состоянии: AM/PM не понятен, сохраняем прежний из DS3231.
+		//Раньше в этом случае часы не записывались вовсе, и изменение часов терялось.
+		else
+			DS3231_Write_Byte(DS3231_HOURS,((D.Lamp[1].Num<<4 | D.Lamp[2].Num | DS3231_FLAG_1224) & ~DS3231_FLAG_AMPM) | (DS3231._hours & DS3231_FLAG_AMPM));
 	}
 }
 
@@ -3671,27 +3683,29 @@ void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uin
 	rtttl_play_simple(play_type, play_volume*3/2);
 }
 
+//Октавы хранятся по 2 бита на мелодию в S.oct[]. Сдвиги беззнаковые (1u): для 16-й мелодии
+//в слове сдвиг доходит до 31, а 1 << 31 для знакового int — неопределённое поведение.
 uint8_t Get_Octave(uint8_t melody_number){
 	uint8_t octave = 0;
 	if (melody_number < 32*4)
-		octave = ((S.oct[melody_number/16] & (1 << ((melody_number%16)*2))) ? 0x01 : 0x00) | ((S.oct[melody_number/16] & (1 << ((melody_number%16)*2+1))) ? 0x02 : 0x00);
+		octave = ((S.oct[melody_number/16] & (1u << ((melody_number%16)*2))) ? 0x01 : 0x00) | ((S.oct[melody_number/16] & (1u << ((melody_number%16)*2+1))) ? 0x02 : 0x00);
 	return octave;
 }
 
 void Set_Octave(uint8_t melody_number, uint8_t melody_octave){
 	if (melody_number < 16*8){
 		if (melody_octave==0) {
-			S.oct[melody_number/16] &= ~(1 << ((melody_number%16)*2));
-			S.oct[melody_number/16] &= ~(1 << ((melody_number%16)*2+1));
+			S.oct[melody_number/16] &= ~(1u << ((melody_number%16)*2));
+			S.oct[melody_number/16] &= ~(1u << ((melody_number%16)*2+1));
 		} else if (melody_octave==1) {
-			S.oct[melody_number/16] |= (1 << ((melody_number%16)*2));
-			S.oct[melody_number/16] &= ~(1 << ((melody_number%16)*2+1));
+			S.oct[melody_number/16] |= (1u << ((melody_number%16)*2));
+			S.oct[melody_number/16] &= ~(1u << ((melody_number%16)*2+1));
 		} else if (melody_octave==2) {
-			S.oct[melody_number/16] &= ~(1 << ((melody_number%16)*2));
-			S.oct[melody_number/16] |= (1 << ((melody_number%16)*2+1));
+			S.oct[melody_number/16] &= ~(1u << ((melody_number%16)*2));
+			S.oct[melody_number/16] |= (1u << ((melody_number%16)*2+1));
 		} else if (melody_octave==3) {
-			S.oct[melody_number/16] |= (1 << ((melody_number%16)*2));
-			S.oct[melody_number/16] |= (1 << ((melody_number%16)*2+1));
+			S.oct[melody_number/16] |= (1u << ((melody_number%16)*2));
+			S.oct[melody_number/16] |= (1u << ((melody_number%16)*2+1));
 		}
 	}
 }
@@ -3735,10 +3749,10 @@ uint16_t ADC_filter (uint16_t adc_v) {
 	static uint16_t adc[ADC_BUF];
 	
 	static uint8_t ras = 0;
-	if(ras < ADC_BUF){
-		adc[ras] = (uint16_t)adc_v;
-		ras++;
-	} else ras = 0;
+	//Кольцевой буфер: записываем отсчёт, затем переходим к следующей ячейке.
+	//Раньше при переполнении индекс обнулялся без записи, и терялся каждый 51-й отсчёт.
+	adc[ras] = (uint16_t)adc_v;
+	ras = (ras + 1) % ADC_BUF;
 	
 	uint32_t adc_full = 0;
 	for (uint8_t i=0; i<ADC_BUF; i++) adc_full += adc[i];

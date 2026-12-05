@@ -108,7 +108,9 @@ void DMA1_Channel5_IRQHandler(void)
 		//по одному разу на период таймера
 		rtttl_duty = (tone == MELODY_PAUSE_TONE) ? 0 : volume;
 
-		TIM2->ARR = tone;
+		//Период таймера — ARR + 1 тиков, поэтому ARR = tone - 1 (раньше ARR = tone,
+		//и каждая нота звучала на один тик длиннее и чуть ниже)
+		TIM2->ARR = tone - 1;
 		HAL_TIM_PWM_Start_DMA(&htim2, TIM_CHANNEL_1, (uint32_t*)&rtttl_duty, periods);
 		ii++;
 	}
