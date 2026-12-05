@@ -216,6 +216,8 @@ typedef struct  {
 	uint8_t Num_Prew;				/*!< Specifies is prewious showing Num for the selected lamp.
 											This parameter can be a value from  0 to 9. Everything more than 9 - off lamp. */								
 	uint8_t Num_Set;				/*Num for set*/
+	uint8_t Ghost;					//Шум: сколько последних горящих тиков кадра лампы отдать фоновой цифре Num2
+													//(0 — Num2 не показывается; Num2 = 10 и Ghost = 255 — лампа погашена целиком)
 	
 } Lamp_TypeDef;	
 
@@ -227,9 +229,9 @@ typedef struct  {
 //  основной цикл пишет, ЧТО показать: Lamp[].Num, точки Lamp[].Dot1/Dot2_State, menu, state,
 //    brg_all (общая яркость ламп), v_all (яркость подсветки), effect_off_mask,
 //    а также запрос эффекта смены цифр Lamp[].Change = 1 (Effect_Request);
-//  прерывание пишет, КАК это выглядит сейчас: Lamp[].BRG, E_Type, Num2, Num_Set, Num_Prew,
+//  прерывание пишет, КАК это выглядит сейчас: Lamp[].BRG, E_Type, Num2, Ghost, Num_Set, Num_Prew,
 //    BRG_Prew, BRG_Subtraction, E_Delay, BRG_Counter, Change (ход эффекта), id, всё про шум
-//    (rand_*, effect_noise, v_noise), h_all (радуга), counter_1s.
+//    (v_noise, noise_freeze), h_all (радуга), counter_1s.
 //Если основному циклу нужно поменять сразу несколько полей (меню, режим и запрос эффекта),
 //он делает это одной операцией с запретом прерываний — Display_Switch() в main.c.
 typedef struct	{
@@ -241,16 +243,8 @@ typedef struct	{
 	float LEDS_max;
 	float LEDS_min;
 	
-	uint32_t rand_duration;	//Задержка для шума
-	uint32_t rand_delay;		//Задержка между шумами
-	uint8_t effect_noise;		//значение шума эффектов
-	uint8_t rand_noise;			//номер текущего эффекта шума
-	uint8_t rand_brg;				//яркость для шума
-	uint8_t rand_lamp;			//текущий номер индикатора
-	uint8_t rand_num;				//номер рандомного индикатора
-	uint8_t rand_effect;		//рандомный номер эффекта
-	uint8_t rand_flashing;	//Рандомное значение для мерцания
-	
+	uint8_t noise_freeze;		//Шум «подвисание»: 1 — разделительные точки не мигают (пишет прерывание, читает Set_Dots)
+
 	uint8_t menu;						//Menu for showing
 	uint8_t state;					//0 - browsing, 1 - settings, smth else - in process
 	uint8_t chg_menu; 			//требуемое меню отображения

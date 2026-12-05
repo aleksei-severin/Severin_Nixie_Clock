@@ -22,6 +22,10 @@ SECTIONS = ('song', 'song_sys', 'pause_sys')
 PREFIX = {'song': 'song', 'song_sys': 'sys', 'pause_sys': 'pause'}
 COUNT_MACRO = {'song': 'SONG_COUNT', 'song_sys': 'SONG_SYS_COUNT', 'pause_sys': 'PAUSE_SYS_COUNT'}
 SONG_MAX = 100              # номер мелодии выводится двумя лампами: 0..99
+SYS_OCTAVE = 2              # сдвиг октавы системных звуков, как SYS_OCTAVE в Inc/main.h
+# С какими сдвигами октавы проверять ноты: у мелодий будильника октаву выбирают в меню,
+# системные звуки играются только с SYS_OCTAVE, паузы — со сдвигом 0
+CHECK_OCTAVES = {'song': (0, 1, 2), 'song_sys': (SYS_OCTAVE,), 'pause_sys': (0,)}
 OLD_PLAYER_MAX_NOTES = 499  # в старом плеере массивы были на 500 элементов (с меткой конца)
 
 U32 = 0xFFFFFFFF
@@ -318,6 +322,11 @@ def write_h(path, tables):
 
 
 def main(argv):
+    # Сообщения генератора — по-русски. Без этого Python пишет их в кодировке системы
+    # (на этом компьютере cp1252, в ней нет кириллицы), и при сборке из VS Code генератор
+    # падал на первом же сообщении и останавливал всю сборку
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding='utf-8', errors='replace')
     if len(argv) != 5:
         print(__doc__.strip().split('\n\n')[1], file=sys.stderr)
         return 2
@@ -356,9 +365,11 @@ def main(argv):
                       f'а это мелодия №{i}', file=sys.stderr)
             if num:
                 m.title = m.title[num.end():].lstrip(' -–—.')
-            # Предупреждения о том, что плохо звучало бы и раньше
+            # Предупреждения о том, что плохо звучало бы и раньше. Системные звуки проверяем
+            # только с их сдвигом октавы: со сдвигом 0 нот третьей октавы просто нет в таблице,
+            # и раньше это давало ложные предупреждения
             problems = set()
-            for octave in (0, 1, 2):
+            for octave in CHECK_OCTAVES[name]:
                 for p, d in seq:
                     t = note_timing(p, d, octave, table)
                     if t is None:

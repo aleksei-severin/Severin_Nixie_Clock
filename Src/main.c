@@ -1794,165 +1794,330 @@ void Effect_Request(void){
 	D.Lamp[4].Change = 1;
 }
 
-//Эффект шума на индикаторах
-void Effect_Noise(void){
-	//Если шум включен и находимся в меню просмотра времени - обрабатываем его
-	//проверяем и сохраняем значение шума эффектов в переменную
-	D.effect_noise = (S.noise > 9 ? 0 : S.noise);
-	
-	if(D.effect_noise){
-		if (A.any_action_counter == TIME_OUT) {
-			//Если задержка до следующего входа не нулевая - уменьшаем значение счетчика задержки
-			if(D.rand_delay)	D.rand_delay--;
-			//Если задержка выполнена
-			else {
-				srand(HAL_GetTick());
-				uint16_t random = rand() % 1000;
-				//Получаем рандомные параметры для шума (один раз)
-				if (D.rand_duration == 0) {
-					//D.chg_status = D.state;
-					//D.state = PROCESS;
+//================================================		ЭФФЕКТ ШУМА		================================================//
+//Шум изображает естественные сбои старых газоразрядных часов: лампа «барахлит» и мерцает,
+//просаживается питание (лампы, точки и подсветка притухают и плавно восстанавливаются),
+//«подвисает» преобразователь 170 В (лампы гаснут и разгораются заново) или сами часы
+//(точки на секунду-другую перестают мигать), в лампе слабо просвечивает соседний катод,
+//неуверенно зажигаются точки, моргает подсветка, яркость одной лампы медленно «плывёт».
+//Раньше шум каждую миллисекунду заново засевал генератор временем и выбирал новые случайные
+//значения: случайные цифры и дёрганая яркость выглядели как цифровая помеха, а не как лампа.
+//
+//Частота эпизодов — настройка S.noise: 1 — в среднем раз в 4 минуты, 9 — раз в 2–3 с
+//(промежуточные уровни — геометрическая прогрессия). Каждая пауза случайна: от 0,4 до 1,6
+//средней. После сбоя с вероятностью 13–37% (больше на высоких уровнях) бывает «отголосок» —
+//тот же сбой той же лампы через 0,15–1,5 с, как у настоящего плохого контакта.
+//
+//Effect_Noise() вызывается раз в 1 мс из Display_Effects_1ms() (SysTick) сразу после
+//Lamps_BRG_Normal(), которая каждую миллисекунду возвращает лампам обычную яркость. Поэтому
+//сбой каждую миллисекунду заново рисуется поверх обычного вида из своего состояния nz, а по
+//окончании ничего не нужно восстанавливать, кроме Num2, Ghost, v_noise и noise_freeze.
+//Всё, что здесь пишется, — на стороне прерывания (см. Display_TypeDef в main.h).
 
-					
-					//получаем длительность текущего эффекта шума: 0,2 с + случайные 0..1,6 с + 2 с / уровень шума.
-					//Раньше случайная часть считалась как random%(4000*takts4mc), но random всегда меньше
-					//1000, поэтому она давала не больше 1000 тиков — 0,07 с, и всплески были почти одинаковыми
-					//(в мс: Effect_Noise() вызывается раз в 1 мс из Tick_1ms; делители в ветках ниже
-					//тоже пересчитаны из тиков TIM4 в мс через takts4mc)
-					D.rand_duration = (uint32_t)random * 16 / 10 + 200 + 2000/D.effect_noise;
-					//получаем номер текущего эффекта шума 0-100
-					D.rand_noise = random % 100;
-					//получаем текущую яркость
-					D.rand_brg = random % BRG_MAX;
-					//получаем текущий номер индикатора
-					D.rand_lamp = random % 4 + 1;
-					//получаем рандомную цифру для вывода
-					D.rand_num = random % 11;
-					//получаем рандомный эффект 0-2, SMOOTH не задействуем
-					D.rand_effect = random % 3;
-					//Получить значение для мерцания
-					D.rand_flashing = random % 3 + 1;
-					
-					//Получаем текущий цвет светодиодов (яркость шум меняет через множитель D.v_noise)
-					D.rand_h_all = D.h_all;
-					
-					//Расчитываем вероятность выполнения эффекта (13-100%)
-					uint8_t veroyatnost = random%(10 + (9 - D.effect_noise)*(9 - D.effect_noise));
-					if(veroyatnost > 9) D.rand_noise = 100;
-					
-					//При недостаточной длительности эффекта запрещаем Smooth и Overlay
-					//if(D.rand_duration < 700*takts4mc && D.rand_effect>1) D.rand_effect = 1;
-					//Вывести рандомную цифру на рандомный индикатор с рандомных эффектом		
-					if(D.rand_noise < 15){
-						D.Lamp[D.rand_lamp].E_Type = D.rand_effect;
-						D.Lamp[D.rand_lamp].Change = 1;
-					} else if(D.rand_noise < 30){
-						//for(uint8_t i=1; i<LAMPS_NUMBER;i++)  //D.Lamp[i].Num = D.rand_num;
-						Chg_Effect_All(D.rand_effect);
-						Effect_Request();
-						
-					//Вывести рандомную цифру нижним слоем на все индикаторы					
-					}
+#define NUM_BLANK		10		//«Цифра» без катода: на горящих тиках с ней лампа тёмная (Set_HV509)
 
-				//Если счетчик выполнения не равен нулю - выполняем эффект
-				} else {
-					//Уменьшаем значение счетчика выполнения эффекта
-					D.rand_duration--;
-					
-					//Установить рандомную цифру на рандомный индикатор
-					if(D.rand_noise < 20 && D.rand_effect==0){
-						D.Lamp[D.rand_lamp].Num2 = D.rand_num;
-					}
-					
-					//Вывести рандомную цифру нижним слоем на все индикаторы					
-					if(D.rand_noise > 29 && D.rand_noise < 42){
-						if ((D.rand_duration/(900/takts4mc))%(random % 3 + 1) == 0)
-							for(uint8_t i=1; i<LAMPS_NUMBER;i++) 
-								D.Lamp[i].Num2 = D.rand_num;
-						else 
-							for(uint8_t i=1; i<LAMPS_NUMBER;i++) 
-								D.Lamp[i].Num2 = X;
-					}
-					
-					//Вывести шум на рандомный индикатор
-					if(D.rand_noise > 39 && D.rand_noise < 60){
-						if ((D.rand_duration/(900/takts4mc))%(random % 6 + 1) == 0)
-							D.Lamp[D.rand_lamp].Num2 = X;
-						else D.Lamp[D.rand_lamp].Num2 = random % 10;
-					}
-					
-					//Изменить яркость рандомного индикатора	
-					if(D.rand_noise > 55 && D.rand_noise < 73){
-						if ((D.rand_duration/((800/takts4mc)*(random % 4 + 1)))%(random % 2 + 1) == 0)
-							D.Lamp[D.rand_lamp].BRG = D.rand_brg/(random % 4 + 1);
-						else D.Lamp[D.rand_lamp].BRG = D.brg_all;
-					} 
-					//Вывести Рандомную цифру на зашумленную рандомную лампу
-					if(D.rand_noise > 67 && D.rand_noise < 83){
-						if ((D.rand_duration/((1000/takts4mc)*(random % 4 + 1)))%(random % 2 + 1) == 0)
-								D.Lamp[random % 4 + 1].Num2 = D.rand_num;
-						else 
-							for(uint8_t i=1; i<LAMPS_NUMBER;i++)
-								D.Lamp[i].Num2 = X;
-					}
-					//Изменить яркость всех индикаторов	
-					if(D.rand_noise > 79 && D.rand_noise < 92){
-						if ((D.rand_duration/(900/takts4mc))%(random % 3 + 1) == 0){
-							//HV(DS3231.MSB_temp < OVERHEAT ? 1 : 0);
-							Chg_BRG_All(random % BRG_MAX);
-							//Изменяем яркость светодиодов
-							if(D.rand_noise > 84 && D.rand_noise < 88) D.v_noise = (0.4f/(random%4+1)+0.6f);
-						//D.h_all = (random%360);
-						} else {
-							//HV(0);
-							Chg_BRG_All(D.brg_all);
-							D.v_noise = 1.0f;
-						//D.h_all = D.rand_h_all;
-						}
-					}
-					//Вывести шум на фоне ламп
-					if(D.rand_noise > 87 && D.rand_noise < 100){
-						if ((D.rand_duration/(900/takts4mc))%(random % 8 + 1) == 0)
-							for(uint8_t i=1; i<LAMPS_NUMBER;i++)
-								D.Lamp[i].Num2 = random % 10;
-						else 
-							for(uint8_t i=1; i<LAMPS_NUMBER;i++)
-								D.Lamp[i].Num2 = X;
-					}
-					//Внезапно вывести год (чем реже шум - тем выше вероятность появления года)
-					//if (D.rand_noise > (98 - 9/D.effect_noise) && D.rand_noise < 100) {
-					//	Show_Year();
-					//}
-					//Когда время эффекта подошло к концу
-					if(D.rand_delay == 0 && D.rand_duration == 0){
-						//HV(DS3231.MSB_temp < OVERHEAT ? 1 : 0);
-						//Расчитываем новое время задержки до следующего всплеска: 0,5 с + случайные 0..1,2 с.
-						//Раньше было random%(1200*takts4mc) — та же ошибка, что с длительностью: random меньше
-						//1000, и случайная часть давала не больше 0,07 с, всплески шли почти подряд
-						D.rand_delay = (uint32_t)random * 12 / 10 + 500;		//мс
-						//D.state = D.chg_status;
-						//Возвращаем исходные параметры дисплея
-						for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
-							D.Lamp[i].Num2 = X;
-							//D.Lamp[i].Num_Set = D.Lamp[i].Num;
-							D.Lamp[i].E_Type = S.effect_change;
-							//D.Lamp[i].BRG_Subtraction = 0;
-							D.Lamp[i].BRG = D.brg_all;
-						//D.Lamp[i].BRG_Prew = 0;
-								D.v_noise = 1.0f;
-							//D.h_all = D.rand_h_all;
-						}	
-					}
+enum { NZ_NONE, NZ_FLICKER, NZ_GHOST, NZ_SAG, NZ_DRIFT, NZ_DOTS, NZ_LED, NZ_HICCUP, NZ_FREEZE };
+
+//Средняя пауза между эпизодами шума, десятые доли секунды, для уровней 1..9: от 4 минут до 1 с,
+//геометрическая прогрессия (каждый уровень примерно вдвое чаще предыдущего). С учётом длительности
+//самих сбоев и отголосков эпизод начинается в среднем раз в 4 мин на уровне 1 и раз в 2,4 с на 9
+static const uint16_t noise_period_ds[10] = {0, 2400, 1210, 610, 307, 155, 78, 39, 20, 10};
+
+//Катоды ИН-14 в стопке спереди назад: просвечивает соседний по стопке, а не по счёту
+static const uint8_t in14_stack[10] = {1, 6, 2, 7, 5, 0, 4, 9, 8, 3};
+
+static struct {
+	uint32_t rng;				//Состояние генератора xorshift32 (засевается один раз)
+	uint32_t wait;				//мс до следующего сбоя
+	uint32_t f16;				//Множитель яркости с повышенной точностью (просадка), 0..65536
+	uint16_t t, dur;			//Сколько мс прошло и сколько длится сбой
+	uint16_t hold;				//мс до следующего случайного шага (мерцание)
+	uint16_t f;					//Текущий множитель яркости, 0..256
+	uint16_t depth;				//Параметр сбоя: глубина провала, сила призрака, длительность темноты
+	uint8_t level;				//Уровень шума, под который рассчитано ожидание (0 — шум не идёт)
+	uint8_t type;				//Текущий сбой, NZ_NONE — нет
+	uint8_t lamp;				//Лампа 1..4 для сбоев одной лампы
+	uint8_t aux;				//Цифра-призрак, второй провал, фаза моргания
+	uint8_t next_type, next_lamp;	//«Отголосок»: какой сбой повторить
+	uint8_t echoes;				//Сколько отголосков уже было подряд
+} nz;
+
+static uint32_t nz_rand(void){
+	uint32_t x = nz.rng;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	nz.rng = x;
+	return x;
+}
+
+static uint32_t nz_range(uint32_t lo, uint32_t hi){
+	return lo + nz_rand() % (hi - lo + 1);
+}
+
+//Пауза до следующего эпизода, мс: среднее для уровня * (0,4..1,6)
+static uint32_t nz_next_wait(uint8_t level){
+	return (uint32_t)noise_period_ds[level] * nz_range(400, 1600) / 10;
+}
+
+//Яркость лампы i (0 — точки) умножить на f / 256
+static void nz_dim(uint8_t i, uint16_t f){
+	D.Lamp[i].BRG = (uint8_t)(((uint32_t)D.Lamp[i].BRG * f) >> 8);
+}
+
+//Погасить лампу целиком: на всех её горящих тиках — «цифра» без катода
+static void nz_blank(uint8_t i){
+	D.Lamp[i].Num2 = NUM_BLANK;
+	D.Lamp[i].Ghost = 0xFF;
+}
+
+//Вернуть обычный вид (яркость ламп возвращает Lamps_BRG_Normal)
+static void nz_clear(void){
+	for (uint8_t i = 1; i < LAMPS_NUMBER; i++) {
+		D.Lamp[i].Num2 = X;
+		D.Lamp[i].Ghost = 0;
+	}
+	D.v_noise = 1.0f;
+	D.noise_freeze = 0;
+}
+
+//Какой сбой случится: чаще мелкие сбои одной лампы, реже — всей индикации
+static uint8_t nz_pick(void){
+	uint32_t r = nz_rand() % 100;
+	if (r < 24) return NZ_FLICKER;
+	if (r < 38) return NZ_GHOST;
+	if (r < 51) return NZ_SAG;
+	if (r < 64) return NZ_DRIFT;
+	if (r < 75) return NZ_DOTS;
+	if (r < 84) return NZ_LED;
+	if (r < 91) return NZ_HICCUP;
+	return NZ_FREEZE;
+}
+
+static void nz_start(uint8_t type, uint8_t lamp){
+	//Подвисание заметно только по мигающим точкам, сбой точек — только по горящим
+	if (type == NZ_FREEZE && S.effect_dots != 1 && S.effect_dots != 2) type = NZ_FLICKER;
+	if (type == NZ_DOTS && S.effect_dots == 0) type = NZ_FLICKER;
+
+	nz.type = type;
+	nz.lamp = lamp ? lamp : (uint8_t)nz_range(1, LAMPS_NUMBER - 1);
+	nz.t = 0;
+	nz.hold = 0;
+	nz.f = 256;
+	nz.aux = 0;
+
+	switch (type) {
+		case NZ_FLICKER:
+			nz.dur = nz_range(200, 900);
+			break;
+
+		case NZ_GHOST: {
+			nz.dur = nz_range(150, 600);
+			nz.depth = nz_range(26, 46);			//На пике призрак берёт 10–18% горящих тиков
+			uint8_t num = D.Lamp[nz.lamp].Num, p = 0;
+			if (num > 9) num = (uint8_t)nz_range(0, 9);
+			while (p < 9 && in14_stack[p] != num) p++;
+			if (p == 0) p = 1;
+			else if (p == 9) p = 8;
+			else if (nz_rand() & 1) p++;
+			else p--;
+			nz.aux = in14_stack[p];
+		} break;
+
+		case NZ_SAG:
+			nz.dur = nz_range(500, 1300);
+			nz.depth = nz_range(90, 150);			//В самом провале остаётся 35–60% яркости
+			nz.aux = (nz_rand() % 3 == 0);			//Иногда вдогонку второй, меньший провал
+			nz.f16 = 65536;
+			break;
+
+		case NZ_DRIFT:
+			nz.dur = nz_range(1500, 3500);
+			nz.depth = nz_range(50, 115);			//Лампа притухает на 20–45%
+			break;
+
+		case NZ_DOTS:
+			nz.dur = nz_range(300, 1000);
+			break;
+
+		case NZ_LED:
+			nz.dur = nz_range(90, 320);
+			break;
+
+		case NZ_HICCUP:
+			nz.dur = nz_range(300, 650);
+			nz.depth = nz_range(40, 160);			//Сколько мс лампы совсем тёмные
+			break;
+
+		case NZ_FREEZE:
+			nz.dur = nz_range(1200, 2800);
+			break;
+	}
+}
+
+//Нарисовать текущую миллисекунду сбоя
+static void nz_update(void){
+	uint16_t t = nz.t, dur = nz.dur;
+
+	nz_clear();
+
+	switch (nz.type) {
+		case NZ_FLICKER:
+			//Плохой контакт: лампа неровно притухает и иногда пропадает на десятки миллисекунд.
+			//Уровни держатся случайное время — без ровного ритма, как у настоящего сбоя
+			if (nz.hold == 0) {
+				uint32_t r = nz_rand() % 100;
+				if (r < 22)      { nz.f = 0;                          nz.hold = nz_range(8, 35); }
+				else if (r < 70) { nz.f = (uint16_t)nz_range(60, 200); nz.hold = nz_range(15, 70); }
+				else             { nz.f = 256;                        nz.hold = nz_range(20, 90); }
+			} else nz.hold--;
+			if (nz.f == 0) nz_blank(nz.lamp);
+			else nz_dim(nz.lamp, nz.f);
+			break;
+
+		case NZ_GHOST: {
+			//Слабо просвечивает соседний катод: призрак плавно проступает и уходит (треугольник)
+			uint32_t tri = (t < dur / 2) ? t : (uint32_t)(dur - t);
+			uint32_t g = ((uint32_t)(D.Lamp[nz.lamp].BRG + 1) * nz.depth * tri * 2 / dur) >> 8;
+			if (g && D.Lamp[nz.lamp].Num <= 9) {
+				D.Lamp[nz.lamp].Num2 = nz.aux;
+				D.Lamp[nz.lamp].Ghost = (uint8_t)g;
+			}
+		} break;
+
+		case NZ_SAG: {
+			//Просадка питания: провал за 25 мс, затем восстановление по экспоненте
+			uint32_t bottom = (uint32_t)nz.depth << 8;
+			if (t < 25) {
+				nz.f16 = 65536 - (65536 - bottom) * (t + 1) / 25;
+			} else {
+				nz.f16 += (65536 - nz.f16) / ((uint32_t)(dur - 25) / 3 + 1);
+				if (nz.aux && t == dur / 3) {
+					uint32_t second = (bottom + 65536) / 2;
+					if (nz.f16 > second) nz.f16 = second;
 				}
 			}
+			uint16_t f = (uint16_t)(nz.f16 >> 8);
+			for (uint8_t i = 0; i < LAMPS_NUMBER; i++) nz_dim(i, f);
+			D.v_noise = 1.0f - (float)(256 - f) * (0.5f / 256.0f);		//Подсветка проседает вдвое слабее
+		} break;
+
+		case NZ_DRIFT: {
+			//Яркость одной лампы плавно «плывёт» вниз и возвращается: 4x(1 - x), x = t / dur
+			uint32_t bump = (uint32_t)t * (dur - t) * 1024u / ((uint32_t)dur * dur);	//0..256
+			nz_dim(nz.lamp, (uint16_t)(256 - nz.depth * bump / 256));
+		} break;
+
+		case NZ_DOTS:
+			//Неон разделительных точек зажигается неуверенно
+			if (nz.hold == 0) {
+				uint32_t r = nz_rand() % 100;
+				if (r < 30)      { nz.f = 0;                          nz.hold = nz_range(15, 60); }
+				else if (r < 70) { nz.f = (uint16_t)nz_range(60, 180); nz.hold = nz_range(20, 80); }
+				else             { nz.f = 256;                        nz.hold = nz_range(30, 100); }
+			} else nz.hold--;
+			nz_dim(0, nz.f);
+			break;
+
+		case NZ_LED:
+			//Подсветка моргает, как при плохом контакте: короткие провалы через неровные паузы
+			if (nz.hold == 0) {
+				nz.aux ^= 1;
+				nz.f = nz.aux ? (uint16_t)nz_range(64, 190) : 256;
+				nz.hold = nz.aux ? nz_range(15, 50) : nz_range(25, 80);
+			} else nz.hold--;
+			D.v_noise = nz.f * (1.0f / 256.0f);
+			break;
+
+		case NZ_HICCUP:
+			//«Подвис» преобразователь 170 В: лампы и точки гаснут, затем разгораются заново,
+			//пока заряжается конденсатор. Подсветка от другого питания и горит как горела
+			if (t < nz.depth) {
+				for (uint8_t i = 1; i < LAMPS_NUMBER; i++) nz_blank(i);
+				nz_dim(0, 0);
+			} else {
+				uint16_t f = (uint16_t)(26 + 230u * (t - nz.depth) / (dur - nz.depth));
+				for (uint8_t i = 0; i < LAMPS_NUMBER; i++) nz_dim(i, f);
+			}
+			break;
+
+		case NZ_FREEZE:
+			//Часы «задумались»: разделительные точки перестают мигать (их держит Set_Dots)
+			D.noise_freeze = 1;
+			break;
+	}
+
+	if (++nz.t >= nz.dur) {
+		uint8_t type = nz.type, lamp = nz.lamp;
+		nz_clear();
+		nz.type = NZ_NONE;
+		//Отголосок — тот же сбой той же лампы чуть позже; плавным сбоям он ни к чему
+		if (type != NZ_DRIFT && type != NZ_HICCUP && type != NZ_FREEZE &&
+				nz.echoes < 2 && nz_rand() % 100 < 10u + 3u * nz.level) {
+			nz.echoes++;
+			nz.next_type = type;
+			nz.next_lamp = lamp;
+			nz.wait = nz_range(150, 1500);
+		} else {
+			nz.echoes = 0;
+			nz.next_type = NZ_NONE;
+			nz.next_lamp = 0;
+			nz.wait = nz_next_wait(nz.level);
 		}
 	}
+}
+
+//Эффект шума на индикаторах (только в просмотре времени, см. Display_Effects_1ms)
+void Effect_Noise(void){
+	uint8_t level = (S.noise > 9) ? 0 : S.noise;
+
+	if (level == 0) {
+		if (nz.type != NZ_NONE) nz_clear();
+		nz.type = NZ_NONE;
+		nz.level = 0;
+		return;
+	}
+
+	//Генератор засеваем один раз: время с запуска и текущее значение счётчика SysTick
+	if (nz.rng == 0) nz.rng = (HAL_GetTick() * 2654435761u) ^ SysTick->VAL ^ 0x6D2B79F5u;
+	if (nz.rng == 0) nz.rng = 1;
+
+	//Шум только что включился или сменился уровень — ожидание отсчитываем заново
+	if (nz.level != level) {
+		nz_clear();
+		nz.level = level;
+		nz.type = NZ_NONE;
+		nz.next_type = NZ_NONE;
+		nz.next_lamp = 0;
+		nz.echoes = 0;
+		nz.wait = nz_next_wait(level);
+		return;
+	}
+
+	//Идущий сбой доигрываем
+	if (nz.type != NZ_NONE) {
+		nz_update();
+		return;
+	}
+
+	//Сразу после нажатий кнопок новых сбоев не начинаем
+	if (A.any_action_counter != TIME_OUT) return;
+	if (nz.wait) {
+		nz.wait--;
+		return;
+	}
+
+	nz_start(nz.next_type != NZ_NONE ? nz.next_type : nz_pick(), nz.next_lamp);
+	nz.next_type = NZ_NONE;
+	nz.next_lamp = 0;
+	nz_update();
 }
 
 void Effect_Noise_Off (void) {
 	//Возвращаем исходные параметры дисплея
 	for(uint8_t i=1; i<LAMPS_NUMBER;i++) {
 		D.Lamp[i].Num2 = (D.menu == SETS3 && i == 4) ? D.Lamp[i].Num2 : X;
+		D.Lamp[i].Ghost = 0;
 		//D.Lamp[i].Num_Set = D.Lamp[i].Num;
 		//Эффект смены цифр. В меню таймера Show_TIMER() просит выключить его у части ламп
 		//через effect_off_mask (раньше она писала E_Type сама, наперегонки с прерыванием)
@@ -1961,6 +2126,10 @@ void Effect_Noise_Off (void) {
 		//Яркость выставляет Lamps_BRG_Normal() в начале каждого тика
 	}
 	D.v_noise = 1.0f;		//Подсветка без приглушения шумом
+	D.noise_freeze = 0;		//Точки снова мигают
+	//Сбой обрывается; когда шум снова заработает, ожидание следующего начнётся заново
+	nz.type = NZ_NONE;
+	nz.level = 0;
 }
 
 //Обычная яркость всех ламп по общей яркости D.brg_all (её считает основной цикл по
@@ -2375,10 +2544,12 @@ void Catode_Set(uint8_t Num, uint8_t Num2)	{
 	uint16_t HV509_Buf = 0xFFFF;
 	if(D.Lamp[D.id].Model == IN14){
 		//Set_HV509(Num);
-		if (Num2 <= 10) {
-			if (D.Lamp[D.id].BRG_Counter < D.Lamp[D.id].BRG/2) Set_HV509(Num);
-			else Set_HV509(Num2);
-		} else Set_HV509(Num);
+		//Фоновая цифра Num2 (эффект шума) — на последних Ghost тиках из горящих: слабый
+		//«призрак» соседнего катода, а Num2 = 10 при Ghost = 255 гасит лампу целиком.
+		//Раньше Num2 всегда занимала половину горящего времени, и подмена была очень заметной
+		int16_t top = (int16_t)D.Lamp[D.id].BRG - D.Lamp[D.id].BRG_Subtraction;
+		if (Num2 <= 10 && (int16_t)D.Lamp[D.id].BRG_Counter + D.Lamp[D.id].Ghost > top) Set_HV509(Num2);
+		else Set_HV509(Num);
 	} else if(D.Lamp[D.id].Model == NEON_DOT) {
 					//DOTS
 //	HAL_GPIO_TogglePin(Control_anode_2_GPIO_Port, Control_anode_2_Pin);
@@ -3194,6 +3365,8 @@ void Set_Dots(void){
 	
 	//состояние точек по умолчанию - отключены
 	bool d[10] = {0};
+	//Разделительные точки на момент начала «подвисания» (эффект шума, D.noise_freeze)
+	static bool frozen_d0, frozen_d1;
 
 	//Секунды в десятичном виде
 	uint8_t seconds = BCD_to_Dec(DS3231.seconds);
@@ -3237,6 +3410,16 @@ void Set_Dots(void){
 						if (DS3231._hours & DS3231_FLAG_AMPM) d[1] = 1;//PM - верхняя точка
 						else d[0] = 1; //AM - нижняя точка
 					}
+				}
+
+				//Эффект шума «подвисание»: пока он идёт, разделительные точки не мигают и
+				//остаются такими, какими были в его начале (D.noise_freeze пишет прерывание)
+				if (D.noise_freeze) {
+					d[0] = frozen_d0;
+					d[1] = frozen_d1;
+				} else {
+					frozen_d0 = d[0];
+					frozen_d1 = d[1];
 				}
 			}
 			break;
