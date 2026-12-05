@@ -194,7 +194,7 @@ enum {
 
 //Эффект смены цифр отсчитывается только в тиках своей лампы, то есть 1/DIGIT_LAMPS времени,
 //поэтому делитель — число позиций в цикле: длительность эффекта остаётся ~700 мс
-#define E_DELAY				(700*takts4mc)/DIGIT_LAMPS
+#define E_DELAY				((700*takts4mc)/DIGIT_LAMPS)		//В скобках целиком: иначе t * 256 / E_DELAY считалось бы неверно
 
 //================================================        РАЗНОЕ        ================================================//
 //#define MAX_FLASH_TIME	5000
@@ -235,6 +235,7 @@ typedef struct  {
 	uint8_t Num_Prew;				/*!< Specifies is prewious showing Num for the selected lamp.
 											This parameter can be a value from  0 to 9. Everything more than 9 - off lamp. */								
 	uint8_t Num_Set;				/*Num for set*/
+	uint8_t E_From;					//Эффект смены цифр: с какой цифры идёт смена (см. Lamp_Effect в main.c)
 	uint8_t Ghost;					//Шум: сколько последних горящих тиков кадра лампы отдать фоновой цифре Num2
 													//(0 — Num2 не показывается; Num2 = 10 и Ghost = 255 — лампа погашена целиком)
 	

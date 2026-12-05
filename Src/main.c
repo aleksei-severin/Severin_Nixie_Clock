@@ -2387,12 +2387,99 @@ void Tick_1ms_Enable(void){
 }
 
 
+//================================================		ЭФФЕКТЫ СМЕНЫ ЦИФР		================================================//
+//Ход эффекта считается от времени с начала смены (E_Delay, тики окна лампы: E_DELAY — 0,7 с),
+//а вид в каждый момент задаёт кривая. Раньше каждый эффект шёл своими счётчиками, и было
+//несколько ошибок: «плавная смена» не гасила лампу полностью (оставался 1 тик из 32, и цифра
+//подменялась, ещё светясь) и, если её прерывали (в таймере эффект у части ламп выключается),
+//оставляла лампу притушенной; «перебор» шёл 9→1 и прыгал на нужную цифру.
+//
+//Состояние лампы (всё пишет прерывание, кроме Num и запроса Change = 1):
+//  Num       — какая цифра должна быть (пишет основной цикл);
+//  E_From    — с какой цифры идёт смена; Num_Prew — к какой (Num в начале смены);
+//  Num_Set   — основная цифра окна лампы; в первых BRG_Prew тиках окна вместо неё горит
+//              Num_Prew (наложение), последние BRG_Subtraction горящих тиков лампа тёмная;
+//  Change    — 1: основной цикл просит эффект без смены цифры (смена меню), 2: эффект идёт;
+//  E_Delay   — сколько тиков окна лампы эффект уже идёт.
+
+//Плавная S-кривая (smoothstep) 3x^2 - 2x^3 на отрезке 0..256: медленно в начале и в конце
+static inline uint32_t Ease_S(uint32_t x){
+	return (x * x * (768 - 2 * x)) >> 16;
+}
+
+static void Lamp_Effect(volatile Lamp_TypeDef *L){
+	uint8_t type = L->E_Type;
+
+	//Новая смена: цифра изменилась или основной цикл попросил эффект. Если смена пришла
+	//посреди эффекта, она начинается с той цифры, что сейчас видна ярче
+	if (L->Num != L->Num_Prew || L->Change == 1) {
+		L->E_From = (L->Change == 2 && L->BRG_Prew * 2 > L->BRG + 1) ? L->Num_Prew : L->Num_Set;
+		L->Num_Prew = L->Num;
+		L->E_Delay = 0;
+		L->Change = 2;
+	}
+
+	//Эффекта нет или он закончился: лампа просто показывает цифру. Здесь же сбрасывается
+	//всё, что мог оставить прерванный эффект
+	if (L->Change != 2 || type == E_OFF || L->E_Delay >= E_DELAY) {
+		L->Num_Set = L->Num_Prew = L->Num;
+		L->BRG_Prew = 0;
+		L->BRG_Subtraction = 0;
+		L->Change = 0;
+		return;
+	}
+
+	uint32_t t = ++L->E_Delay;
+	uint32_t lit = L->BRG + 1u;				//Горящих тиков в окне при обычной яркости
+	uint8_t from = L->E_From, to = L->Num_Prew;
+
+	switch (type) {
+		case E_OVERLAY: {
+			//Наложение: новая цифра занимает всё больше горящих тиков окна, старая — всё
+			//меньше, общая яркость не меняется. Доля новой растёт по S-кривой: слабый
+			//«призрак» новой цифры проступает постепенно, старая так же постепенно уходит
+			L->Num_Set = from;
+			L->BRG_Prew = (uint8_t)((lit * Ease_S(t * 256 / E_DELAY) + 128) >> 8);
+			L->BRG_Subtraction = 0;
+		} break;
+
+		case E_SMOOTH: {
+			//Плавная смена: старая цифра гаснет, в полной темноте сменяется, новая разгорается.
+			//Яркость (доля горящих тиков) меняется по квадрату — равномерно на глаз
+			uint32_t half = E_DELAY / 2, x;
+			if (t < half) {
+				L->Num_Set = from;
+				x = 256 - t * 256 / half;
+			} else {
+				L->Num_Set = to;
+				x = (t - half) * 256 / (E_DELAY - half);
+			}
+			uint32_t on = (lit * x * x + 32768) >> 16;		//Горящих тиков сейчас, 0..lit
+			L->BRG_Prew = 0;
+			L->BRG_Subtraction = (uint8_t)(lit - on);		//lit — лампа тёмная целиком
+		} break;
+
+		case E_POISONING: {
+			//Перебор: цифры бегут по кругу через все десять катодов и, замедляясь, как барабан
+			//игрового автомата, останавливаются точно на новой. Заодно прожигаются катоды,
+			//которые в часах почти не горят. Шагов — 10 и ещё сколько нужно до новой цифры
+			//Замедление мягкое: пройдено n * (1,5x - 0,5x^2) шагов — первые цифры по ~30 мс,
+			//последние по ~90 мс (при полном (1 - x)^2 предпоследняя держалась ~190 мс и
+			//выглядела как неверное показание)
+			uint8_t start = (from <= 9) ? from : ((to <= 9) ? to : 0);
+			uint32_t n = 10 + ((to <= 9) ? (uint32_t)(to + 10 - start) % 10 : 0);
+			uint32_t x = t * 256 / E_DELAY;
+			uint32_t k = (n * ((x * (768 - x)) >> 1)) >> 16;
+			L->Num_Set = (k >= n) ? to : (uint8_t)((start + k) % 10);
+			L->BRG_Prew = 0;
+			L->BRG_Subtraction = 0;
+		} break;
+
+		default: break;
+	}
+}
+
 void Dynamic_Indication(void){
-
-//	if((D.Lamp[D.id].Change != 1) && (D.Lamp[D.id].Change != 0)) D.Lamp[D.id].Change = 0;
-
-//	else D.Lamp[3].Num2 = 11;
-//	if(D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew) D.Lamp[D.id].Change = 1;
 
 	//Яркость ламп, шум и мигание курсора считает Tick_1ms() раз в миллисекунду;
 	//здесь, в каждом тике, — только анимация эффектов текущей лампы и вывод
@@ -2400,130 +2487,36 @@ void Dynamic_Indication(void){
 	//Разделительные точки — независимо от цифр, см. Dots_Tick()
 	Dots_Tick();
 
-	//Если не находимся в режиме настройки
-  if (D.state == BROWSING/*D.chg_counter == 0*/) {
+	volatile Lamp_TypeDef *L = &D.Lamp[D.id];
 
-			switch (D.Lamp[D.id].E_Type)	{
-				case E_OFF:	{		//OK
-					D.Lamp[D.id].Change = 0;
-					D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-					D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-					//if the value has changed, set previous counter in zero.
-					D.Lamp[D.id].BRG_Prew = 0;
-				} break;
-				
-				case E_POISONING:	{		//OK
-					//counter for effect catode poising
-					if (D.Lamp[D.id].Num_Prew != D.Lamp[D.id].Num || D.Lamp[D.id].Change == 1)	{
-						D.Lamp[D.id].Num_Set = 9;
-						D.Lamp[D.id].Change = 2;
-						D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-					}
-					if (D.Lamp[D.id].Num_Set > 0 && D.Lamp[D.id].Change == 2)	{
-						if (D.Lamp[D.id].E_Delay)	{
-							D.Lamp[D.id].E_Delay--;
-						} else 	{
-							D.Lamp[D.id].Num_Set--;
-							D.Lamp[D.id].E_Delay = E_DELAY/11; // + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
-						}
-					} else 	{
-						D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-						D.Lamp[D.id].Change = 0;
-						//if the value has changed, set previous counter in zero.
-						D.Lamp[D.id].BRG_Prew = 0;
-					}
-				}	break;
-				
-				case E_OVERLAY:	{		//OK
-					if (D.Lamp[D.id].Change == 1) {
-						D.Lamp[D.id].BRG_Prew = 0;
-						D.Lamp[D.id].Change = 2;
-					}
-					
-					if (D.Lamp[D.id].Num_Prew != D.Lamp[D.id].Num || D.Lamp[D.id].Change == 2){
-						if (D.Lamp[D.id].BRG_Prew < D.Lamp[D.id].BRG)	{
-							if (D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
-							else {
-								D.Lamp[D.id].BRG_Prew++;
-								//BRG может стать 0 из-за эффекта шума. Деление на ноль на Cortex-M3 даёт 0, проверка лишь делает это явным
-								D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG : 0;/// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
-							}
-						} else {
-							D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-							D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-							D.Lamp[D.id].BRG_Prew = 0;
-							D.Lamp[D.id].Change = 0;
-							//if the value has changed, set previous counter in zero.
-						}
-					}
-				} break;
-				
-				case E_SMOOTH:	{
-					//if change value not complete
-					if (D.Lamp[D.id].Change == 1) D.Lamp[D.id].Change = 2;
-						
-					if((D.Lamp[D.id].BRG_Subtraction < D.Lamp[D.id].BRG) && (D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew || D.Lamp[D.id].Change == 2)){
-						//когда счетчик вычитания яркости = 0, установим значение предыдущее
-						if(D.Lamp[D.id].BRG_Subtraction == 0)
-							D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num_Prew;
-						if(D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
-						else {
-							D.Lamp[D.id].BRG_Subtraction++;
-							D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG/2 : 0;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG; 
-						}
-					//if change value complete
-					} else if (!((D.Lamp[D.id].BRG_Subtraction < D.Lamp[D.id].BRG) && (D.Lamp[D.id].Num != D.Lamp[D.id].Num_Prew))){
-						D.Lamp[D.id].Change = 0;
-						if(D.Lamp[D.id].BRG_Subtraction >= D.Lamp[D.id].BRG){
-							D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-							D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-						}
-						
-						if (D.Lamp[D.id].BRG_Subtraction > 0)	{
-							if(D.Lamp[D.id].E_Delay) D.Lamp[D.id].E_Delay--;
-							else {
-								D.Lamp[D.id].BRG_Subtraction--;
-								D.Lamp[D.id].E_Delay = D.Lamp[D.id].BRG ? E_DELAY/D.Lamp[D.id].BRG/2 : 0;// + (BRG_MAX - D.Lamp[D.id].BRG)*takts4mc;///D.Lamp[D.id].BRG;
-							}	
-						} else {
-
-							//if the value has changed, set previous counter in zero.
-							D.Lamp[D.id].BRG_Prew = 0;
-						}
-					}
-				} break;
-				
-				default: break;
-			}
-		//}
-	//Если все-таки в режиме настройки - начинаем мигать курсором
-	} else if (D.state == SETTINGS){
-		D.Lamp[D.id].Change = 0;
-		D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-		D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-		//if the value has changed, set previous counter in zero.
-		D.Lamp[D.id].BRG_Prew = 0;
-		//Мигание курсора (яркость) — в Display_Effects_1ms()
-
+	if (D.state == BROWSING) {
+		Lamp_Effect(L);
 	} else {
-		//	D.Lamp[D.id].Change = 0;
-		D.Lamp[D.id].Num_Prew = D.Lamp[D.id].Num;
-		D.Lamp[D.id].Num_Set = D.Lamp[D.id].Num;
-		//if the value has changed, set previous counter in zero.
-		D.Lamp[D.id].BRG_Prew = 0;
+		//В режиме настройки эффектов нет (мигание курсора — в Display_Effects_1ms())
+		L->Change = 0;
+		L->Num_Prew = L->Num;
+		L->Num_Set = L->Num;
+		L->BRG_Prew = 0;
+		L->BRG_Subtraction = 0;
 	}
 
 	Anode_Reset();
 	
-	if(D.Lamp[D.id].BRG_Counter <= (D.Lamp[D.id].BRG - D.Lamp[D.id].BRG_Subtraction))	{
-		if(D.Lamp[D.id].BRG_Counter < D.Lamp[D.id].BRG_Prew)	{
-			if(Anode_Set(D.Lamp[D.id].Num)) Catode_Set(D.Lamp[D.id].Num, D.Lamp[D.id].Num2);
+	if(L->BRG_Counter <= (L->BRG - L->BRG_Subtraction))	{
+		//Наложение: в первых BRG_Prew тиках окна — новая цифра
+		uint8_t n = (L->BRG_Counter < L->BRG_Prew) ? L->Num_Prew : L->Num_Set;
+		if (Anode_Set(n)) {
+			Catode_Set(n, L->Num2);
 		} else {
-			if(Anode_Set(D.Lamp[D.id].Num_Set))	Catode_Set(D.Lamp[D.id].Num_Set, D.Lamp[D.id].Num2);
+			//Пустое место (Num = 10): анод выключаем явно. Раньше он оставался включённым
+			//с прошлого тика вместе с катодом, и при наложении из пустоты новая цифра сразу
+			//горела в полную силу
+			((GPIO_TypeDef *)(L->A_Port))->BRR = L->A_Pin;
+			HV509_Clear();
 		}
 	}	else {
 		//Прямая запись в регистры вместо HAL_GPIO_WritePin: этот код выполняется 14 тысяч раз в секунду
-		((GPIO_TypeDef *)(D.Lamp[D.id].A_Port))->BRR = D.Lamp[D.id].A_Pin;
+		((GPIO_TypeDef *)(L->A_Port))->BRR = L->A_Pin;
 
 		//(Разделительные точки здесь больше не гасятся: они работают сами по себе, см. Dots_Tick)
 
