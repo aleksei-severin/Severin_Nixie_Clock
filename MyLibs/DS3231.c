@@ -208,38 +208,10 @@ bool DS3231_Get_Data(void)
 				DS3231_Write_Byte(DS3231_CONTROL, DS3231__control | DS3231_FLAG_INTCN);
 				HAL_Delay(5);
 			}
-			
-			//Если выход 32 кГц разрешен, значит это первое включение и необходима настройка
-			if (DS3231__control_status & DS3231_FLAG_EN32KHZ) {
-				
-		  		//Play_Music(PLAY_SYSTEM, 12, 2, 1); //Мелодия - обновите батарейку
-				
-				DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_EN32KHZ);
-				HAL_Delay(3);
-
-				DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~(DS3231_FLAG_A1F | DS3231_FLAG_A2F));		//Reset alarms	
-				HAL_Delay(3);						
-				DS3231_Write_Byte(DS3231_CONTROL, DS3231__control & ~(DS3231_FLAG_A1IE | DS3231_FLAG_A2IE));		//Off interrupts from alarms		
-				HAL_Delay(3);
-				
-				//Дефолтное время будильников
-				DS3231_Write_Byte(DS3231_A1_MINUTES,0x30);
-				HAL_Delay(3);
-				//24 часовой формат 
-				DS3231_Write_Byte(DS3231_A1_HOURS,0x08);
-				HAL_Delay(3);
-				
-				DS3231_Write_Byte(DS3231_A2_MINUTES,0x00);
-				HAL_Delay(3);
-				//24 часовой формат 
-				DS3231_Write_Byte(DS3231_A2_HOURS,0x09);
-				HAL_Delay(3);
-				
-				//Отключили будильники
-				DS3231_Alarm_Every_Time(0, 0);
-				HAL_Delay(3);
-				DS3231_Alarm_Every_Time(1, 0);
-			}
+			//Здесь был ещё блок «первого включения» (выход 32 кГц разрешён — записать время
+			//будильников по умолчанию и выключить их). Он не мог выполниться: EN32KHZ гасится
+			//на попытку раньше (блок выше), и к этой проверке бит уже сброшен. После замены
+			//батарейки DS3231 и так включается с выключенными будильниками (A1IE = A2IE = 0)
 		}
 		
 		//сброс флагов будильника, если будильник отключен
@@ -344,84 +316,45 @@ void DS3231_Clear_OSF(void)
 }
 
 
-void DS3231_Alarm_Every_Time(uint8_t alarm_number, uint8_t enable)
+//Режим будильника n (0 или 1). Раньше это были две почти одинаковые функции по два
+//одинаковых блока в каждой; записи и паузы между ними прежние.
+//  every_min = false — звонок по совпадению часов и минут (и секунд у первого будильника), каждый день;
+//  every_min = true  — звонок каждую минуту (пока идёт срабатывание: так будильник повторяется).
+//Бит M4 (дата не сравнивается) ставится всегда. enable — разрешить прерывание будильника.
+//Флаг срабатывания этого будильника сбрасывается, флаг другого не трогается (пишется как прочитан)
+static void DS3231_Alarm_Mode(uint8_t n, bool every_min, bool enable)
 {
 	HAL_Delay(5);
-	//Play_Music(2, SONG_FIRST_START, 1, 1);
-	DS3231_Get_Data();		//get fresh data
-	
-	if(alarm_number==0){
-		DS3231_Write_Byte(DS3231_A1_SECONDS, DS3231.A[0]._seconds	& ~DS3231_FLAG_A1M1);
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_MINUTES, DS3231.A[0]._minutes & ~DS3231_FLAG_A1M2);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_HOURS, DS3231.A[0]._hours & ~DS3231_FLAG_A1M3);
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_DATE, DS3231.A[0]._date | DS3231_FLAG_A1M4);
-		HAL_Delay(5);
-		//Если будильник должен быть активирован - активируем
-		if(enable == 1) {
-			DS3231_Write_Byte(DS3231_CONTROL, DS3231.control | DS3231_FLAG_A1IE); //Разрешить прерывания 1 будильника
-			HAL_Delay(5);
-		}	else if(enable == 0) {
-			DS3231_Write_Byte(DS3231_CONTROL, DS3231.control & ~DS3231_FLAG_A1IE); //Запретить прерывания 1 будильника
-			HAL_Delay(5);
-		}
-		DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~DS3231_FLAG_A1F);		//Reset alarm flag
-		HAL_Delay(5);
-	} 
-	
-	else if (alarm_number==1){
-		DS3231_Write_Byte(DS3231_A2_MINUTES, DS3231.A[1]._minutes & ~DS3231_FLAG_A2M2);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A2_HOURS, DS3231.A[1]._hours & ~DS3231_FLAG_A2M3);
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A2_DATE, DS3231.A[1]._date | DS3231_FLAG_A2M4);
-		HAL_Delay(5);
-		//Если будильник должен быть активирован - активируем
-		if(enable == 1) {
-			DS3231_Write_Byte(DS3231_CONTROL, DS3231.control | DS3231_FLAG_A2IE); //Разрешить прерывания 2 будильника
-			HAL_Delay(5);
-		}
-		else if(enable == 0) {
-			DS3231_Write_Byte(DS3231_CONTROL, DS3231.control & ~DS3231_FLAG_A2IE); //Запретить прерывания 2 будильника
-			HAL_Delay(5);
-		}
-		DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~DS3231_FLAG_A2F);		//Reset alarm flag
+	DS3231_Get_Data();		//Свежие значения регистров
+	volatile DS3231_Alarm_TypeDef *a = &DS3231.A[n & 1];
+	uint8_t reg = n ? DS3231_A2_MINUTES : DS3231_A1_MINUTES;	//Минуты, часы, дата — подряд
+	uint8_t m = every_min ? 0x80 : 0;							//Биты M2, M3: не сравнивать минуты и часы
+	uint8_t ie = n ? DS3231_FLAG_A2IE : DS3231_FLAG_A1IE;
+
+	if (n == 0) {		//Секунды есть только у первого будильника, они сравниваются всегда (M1 = 0)
+		DS3231_Write_Byte(DS3231_A1_SECONDS, a->_seconds & ~DS3231_FLAG_A1M1);
 		HAL_Delay(5);
 	}
+	DS3231_Write_Byte(reg, (a->_minutes & 0x7F) | m);
+	HAL_Delay(5);
+	DS3231_Write_Byte(reg + 1, (a->_hours & 0x7F) | m);
+	HAL_Delay(5);
+	DS3231_Write_Byte(reg + 2, a->_date | 0x80);				//M4
+	HAL_Delay(5);
+	DS3231_Write_Byte(DS3231_CONTROL, enable ? (DS3231.control | ie) : (DS3231.control & ~ie));
+	HAL_Delay(5);
+	DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~(n ? DS3231_FLAG_A2F : DS3231_FLAG_A1F));
+	HAL_Delay(5);
 }
 
-void DS3231_Alarm_Every_Min(uint8_t alarm_number){
-	HAL_Delay(10);
-	//Play_Music(2, SONG_FIRST_START, 1, 1);
-	DS3231_Get_Data();		//get fresh data
-	
-	if(alarm_number==0){
-		DS3231_Write_Byte(DS3231_A1_SECONDS, DS3231.A[0]._seconds	& ~DS3231_FLAG_A1M1);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_MINUTES, DS3231.A[0]._minutes | DS3231_FLAG_A1M2);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_HOURS, DS3231.A[0]._hours | DS3231_FLAG_A1M3);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A1_DATE, DS3231.A[0]._date | DS3231_FLAG_A1M4);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_CONTROL, DS3231.control | DS3231_FLAG_A1IE); //Разрешить прерывания 1 будильника	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~DS3231_FLAG_A1F);		//Reset alarm flag	
-		HAL_Delay(5);
-	} 
-	
-	else if (alarm_number==1){
-		DS3231_Write_Byte(DS3231_A2_MINUTES, DS3231.A[1]._minutes | DS3231_FLAG_A2M2);		
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A2_HOURS, DS3231.A[1]._hours | DS3231_FLAG_A2M3);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_A2_DATE, DS3231.A[1]._date | DS3231_FLAG_A2M4);	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_CONTROL, DS3231.control | DS3231_FLAG_A2IE); //Разрешить прерывания 2 будильника	
-		HAL_Delay(5);
-		DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~DS3231_FLAG_A2F);		//Reset alarm flag	
-		HAL_Delay(5);
-	}
+//Звонок в заданное время каждый день; enable — включить или выключить будильник
+void DS3231_Alarm_Every_Time(uint8_t alarm_number, uint8_t enable)
+{
+	DS3231_Alarm_Mode(alarm_number, false, enable);
+}
+
+//Звонок каждую минуту, будильник включён (на время срабатывания)
+void DS3231_Alarm_Every_Min(uint8_t alarm_number)
+{
+	DS3231_Alarm_Mode(alarm_number, true, true);
 }

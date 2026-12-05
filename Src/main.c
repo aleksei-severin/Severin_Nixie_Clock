@@ -28,6 +28,7 @@
 #include "DS3231.h"
 #include "rtttl.h"
 #include "melodies.h"		//Таблицы мелодий, создаются из melodies/melodies_rtttl.c
+#include <stddef.h>			//offsetof (Check_Settings)
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,7 +37,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-//Мелодии song[], song_sys[] и pause_sys[] хранятся в двоичном формате (см. MyLibs/melody.h).
+//Мелодии song, song_sys и pause_sys хранятся в двоичном формате (см. MyLibs/melody.h),
+//к ним ведут макросы SONG(n), SONG_SYS(n), PAUSE_SYS(n) из Inc/melodies.h.
 //Их тексты RTTTL лежат в melodies/melodies_rtttl.c, а при сборке tools/rtttl2bin.py переводит
 //их в Src/melodies.c. Число мелодий (SONG_COUNT, SONG_SYS_COUNT, PAUSE_SYS_COUNT) —
 //в Inc/melodies.h, оно считается по самому файлу мелодий.
@@ -333,11 +335,10 @@ extern uint16_t LEDbuffer[LED_BUFFER_SIZE];
 //volatile double  hue = 0.0;
 //volatile double  hue_menu = 0.0;
 volatile uint32_t delay_hue_user = 0; 	//период радуги, заданный пользователем
-volatile float hsv_v_user = 0.0;
-volatile float hsv_v_increase = 0.0;		//variable for smooth increase of LEDs brightness
+volatile uint32_t hsv_v_increase = 0;		//Плавное нарастание подсветки после включения, 0..hsv_value_max (V_ONE = 1)
 
 uint32_t adc_value = 0;
-float light = 0.0;
+uint32_t light = 0;		//Освещённость 0..V_ONE (логарифмическая шкала, с гистерезисом), см. Light_Update
 uint8_t BRG_min;    										//Минимальная яркость ламп (BRG_MIN - BRG_MAX)	
 uint8_t BRG_max;    										//Максимальная яркость ламп (BRG_MIN - BRG_MAX)
 //================================================ 	DS3231	 ================================================//
@@ -462,7 +463,6 @@ int main(void)
 	
 	//Получаем стартовый цвет светодиодов из настроек
 	D.h_all = S.leds_hue;
-	D.rand_h_all = S.leds_hue;
 	
 	Display_Init();
 	//Яркость по освещённости для первого кадра. Строго после Display_Init(): та ставит
@@ -1918,7 +1918,7 @@ static void nz_clear(void){
 		D.Lamp[i].Num2 = X;
 		D.Lamp[i].Ghost = 0;
 	}
-	D.v_noise = 1.0f;
+	D.v_noise = 256;
 	D.noise_freeze = 0;
 }
 
@@ -2048,7 +2048,7 @@ static void nz_update(void){
 			}
 			uint16_t f = (uint16_t)(nz.f16 >> 8);
 			for (uint8_t i = 0; i < LAMPS_NUMBER; i++) nz_dim(i, f);
-			D.v_noise = 1.0f - (float)(256 - f) * (0.5f / 256.0f);		//Подсветка проседает вдвое слабее
+			D.v_noise = 256 - (256 - f) / 2;		//Подсветка проседает вдвое слабее
 		} break;
 
 		case NZ_DRIFT: {
@@ -2075,7 +2075,7 @@ static void nz_update(void){
 				nz.f = nz.aux ? (uint16_t)nz_range(64, 190) : 256;
 				nz.hold = nz.aux ? nz_range(15, 50) : nz_range(25, 80);
 			} else nz.hold--;
-			D.v_noise = nz.f * (1.0f / 256.0f);
+			D.v_noise = nz.f;
 			break;
 
 		case NZ_HICCUP:
@@ -2190,7 +2190,7 @@ void Effect_Noise_Off (void) {
 		//D.Lamp[i].BRG_Subtraction = 0;
 		//Яркость выставляет Lamps_BRG_Normal() в начале каждого тика
 	}
-	D.v_noise = 1.0f;		//Подсветка без приглушения шумом
+	D.v_noise = 256;		//Подсветка без приглушения шумом
 	D.noise_freeze = 0;		//Точки снова мигают
 	//Сбой обрывается; когда шум снова заработает, ожидание следующего начнётся заново
 	nz.type = NZ_NONE;
@@ -2225,7 +2225,7 @@ void Display_Switch(uint8_t menu, uint8_t state) {
 void Display_Init(void) {
 	D.brg_all = BRG_START;
 	D.id = 1;			//Цикл индикации — только цифры 1..4 (точки отдельно, Dots_Tick)
-	D.v_noise = 1.0f;			//Подсветка без приглушения шумом
+	D.v_noise = 256;			//Подсветка без приглушения шумом
 	D.effect_off_mask = 0;
 
 	D.Lamp[0].Model = NEON_DOT;
@@ -2357,7 +2357,7 @@ static void Display_Effects_1ms(void){
 	} else if (D.state == BROWSING) {
 		//Применяем эффект шума, если нужно. В меню настройки шума шумит цифра значения
 		if (D.menu == SETS3) Effect_Noise_Demo();
-		else if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9f) Effect_Noise();
+		else if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > V_Q16(0.9)) Effect_Noise();
 		else Effect_Noise_Off();
 	//Если в режиме настройки - мигаем курсором
 	} else if (D.state == SETTINGS) {
@@ -3069,7 +3069,7 @@ static bool Button_Repeat_Tick(uint8_t i, uint8_t j){
 void Buttons_Check(void) {
 
 	//Начинаем опрос кнопок только после выхода подсветки на режим
-	if(hsv_v_increase > 0.3f){
+	if(hsv_v_increase > V_Q16(0.3)){
 		
 		for(uint8_t i = 0; i < 2; i++){
 			
@@ -3367,12 +3367,12 @@ void Check_Alarms(void){
 							//Воспроизводим паузу в фоне
 							if (Alarm[i].melody_counter % 2 == 0){
 								//Получаем длительность паузы и возводим счетчик
-								uint32_t song_duration = rtttl_duration(pause_sys[0], 0);
+								uint32_t song_duration = rtttl_duration(PAUSE_SYS(0), 0);
 								Alarm[i].fake_play_counter = takts4mc*song_duration;// + (song_duration*takts4mc/50);
 								//test2=S.Alarm[i].fake_play_counter;
 							//Воспроизводим мелодию в фоне
 							} else {
-								uint32_t song_duration = rtttl_duration(song[melody], Get_Octave(melody));
+								uint32_t song_duration = rtttl_duration(SONG(melody), Get_Octave(melody));
 								Alarm[i].fake_play_counter = song_duration*takts4mc;// + (song_duration*takts4mc/50);
 								//test1 = S.Alarm[i].fake_play_counter;
 							}
@@ -3450,7 +3450,7 @@ void Check_Alarms(void){
 
 void Alarm_Play (uint8_t i, uint8_t melody){
 	//Получаем длительность мелодии
-	uint32_t song_duration = rtttl_duration(song[melody], Get_Octave(melody));
+	uint32_t song_duration = rtttl_duration(SONG(melody), Get_Octave(melody));
 	//test4 = song_duration;
 	//Получаем количество повторов мелодии вместе с паузой для нужной длительности воспроизведения
 	uint32_t repeats = rtttl_get_repeats(S.Alarm[i].duration*(60000-100), 5000, song_duration);
@@ -3630,14 +3630,12 @@ void Set_Dots(void){
 				if(DS3231_A_I[0] == 0 && DS3231_A_I[1] == 0 && S.effect_seconds && (~DS3231.control & DS3231_FLAG_A1IE) &&
 					(~DS3231.control & DS3231_FLAG_A2IE) && Alarm[0].state==0 && Alarm[1].state==0) {
 
-					if(seconds < 7) d[2] = 1;
-					else if(seconds < 15) d[2]=d[3] = 1;
-					else if(seconds < 22) d[2]=d[3]=d[4] = 1;
-					else if(seconds < 30) d[2]=d[3]=d[4]=d[5] = 1;
-					else if(seconds < 37) d[2]=d[3]=d[4]=d[5]=d[6] = 1;
-					else if(seconds < 45) d[2]=d[3]=d[4]=d[5]=d[6]=d[7] = 1;	//Было 48 — опечатка, шаг 7,5 с
-					else if(seconds < 52) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8] = 1;
-					else d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 1;
+					//Горит 1 + (2s + 1) / 15 точек: новая на 7, 15, 22, 30, 37, 45 и 52 с (шаг 7,5 с).
+					//Раньше это была цепочка из восьми условий. Не больше 8 — на случай
+					//неверных секунд от DS3231
+					uint8_t n = 1 + (seconds * 2 + 1) / 15;
+					if (n > 8) n = 8;
+					for (uint8_t k = 0; k < n; k++) d[2 + k] = 1;
 				}
 
 				//Эффекты разделительных точек
@@ -3683,7 +3681,7 @@ void Set_Dots(void){
 	}
 	
 	//Устанавливаем состояние точек только после выхода подсветки на режим
-	if(hsv_v_increase < 0.3f) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 0;
+	if(hsv_v_increase < V_Q16(0.3)) d[2]=d[3]=d[4]=d[5]=d[6]=d[7]=d[8]=d[9] = 0;
 	
 	if (D.state == BROWSING || D.menu == TIMER || D.menu == SETS4) DotState(d);
 }
@@ -3758,7 +3756,7 @@ void Show_TIMER(void){
 			
 			//Получаем длительность мелодии
 			//(раньше здесь мелодия ещё и раскладывалась в буфер, но Play_Music() ниже всё равно делала это заново)
-			uint32_t timer_duration = rtttl_duration(song[melody_timer], Get_Octave(melody_timer));
+			uint32_t timer_duration = rtttl_duration(SONG(melody_timer), Get_Octave(melody_timer));
 			
 			//Получаем количество повторов мелодии вместе с паузой для нужной длительности воспроизведения
 			uint16_t timer_repeats = rtttl_get_repeats(70000, 135, timer_duration);
@@ -3877,60 +3875,56 @@ void Set_Default(void){
 //что-то пришлось исправить — тогда Check_All_Data() сохранит настройки и подаст сигнал.
 bool Check_Settings(void){
 //================================================		ПРОВЕРКА ВСЕХ ПАРАМЕТРОВ	================================================//
+	//Однобайтовые настройки: допустимый диапазон и значение по умолчанию. Раньше каждая
+	//проверялась своим if — около 30 одинаковых блоков. Поля таймера — int8_t, но проверяются
+	//как байт: отрицательные значения тоже считаются ошибкой (раньше они проходили проверку)
+	#define SET_RANGE(field, lo, hi, def)	{ (uint8_t)offsetof(Settings_TypeDef, field), (lo), (hi), (def) }
+	static const struct { uint8_t offset, lo, hi, def; } ranges[] = {
+		SET_RANGE(centuary, 20, 99, 20),		//Годы 2000..9999
+		SET_RANGE(time_format, 0, 1, 0),
+		SET_RANGE(effect_dots, 0, 3, 1),
+		SET_RANGE(effect_seconds, 0, 1, 0),
+		SET_RANGE(rainbow_period, 0, 9, 4),
+		SET_RANGE(effect_change, 0, E_SMOOTH, E_OVERLAY),
+		SET_RANGE(noise, 0, 9, 0),
+		SET_RANGE(volume_menu, 0, 9, 2),
+		SET_RANGE(leds_max, 0, 9, 8),			//До leds_min: тот проверяется по ней
+		SET_RANGE(brg_max, 0, 9, 9),			//До brg_min
+		SET_RANGE(Timer.minutes, 0, 99, 15),
+		SET_RANGE(Timer.seconds, 0, 59, 0),
+		SET_RANGE(Timer.melody, 0, SONG_LAST, TIMER_DEFAULT_MELODY),	//Миссия невыполнима
+		SET_RANGE(Alarm[0].melody, 0, SONG_LAST, 0),
+		SET_RANGE(Alarm[1].melody, 0, SONG_LAST, 0),
+		SET_RANGE(Alarm[0].volume, 1, 9, 9),
+		SET_RANGE(Alarm[1].volume, 1, 9, 9),
+	};
+	#undef SET_RANGE
+
 	//get fresh data
 	FLASH_ReadSettings();
 	bool mistake_flag = 0;
+	volatile uint8_t *bytes = (volatile uint8_t *)&S;
 
-	if(S.centuary > 99 || S.centuary < 20) {		//Годы 2000..9999
-		S.centuary = 20;
-		mistake_flag = 1;
+	for (uint8_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+		uint8_t v = bytes[ranges[i].offset];
+		if (v < ranges[i].lo || v > ranges[i].hi) {
+			bytes[ranges[i].offset] = ranges[i].def;
+			mistake_flag = 1;
+		}
 	}
-	if(S.time_format > 1) {
-		S.time_format = 0;
-		mistake_flag = 1;
-	}
-	if(S.effect_dots > 3) {
-		S.effect_dots = 1;
-		mistake_flag = 1;
-	}
-	if(S.effect_seconds > 1) {
-		S.effect_seconds = 0;
-		mistake_flag = 1;
-	}
-	if(S.rainbow_period > 9) {
-		S.rainbow_period = 4;
-		mistake_flag = 1;
-	}
-	if(S.effect_change > E_SMOOTH) {
-		S.effect_change = E_OVERLAY;
-		mistake_flag = 1;
-	}
-	if(S.noise > 9) {
-		S.noise = 0;
-		mistake_flag = 1;
-	}
-	if(S.volume_menu > 9) {
-		S.volume_menu = 2;
-		mistake_flag = 1;
-	}
-	if(S.leds_hue > 360) {
-		S.leds_hue = 200;
-		mistake_flag = 1;
-	}	
-	if(S.leds_max > 9) {
-		S.leds_max = 8;
-		mistake_flag = 1;
-	}
+
+	//Минимумы не больше максимумов
 	if(S.leds_min > 9 || S.leds_min > S.leds_max) {
 		S.leds_min = 4;
 		mistake_flag = 1;
 	}
-	if(S.brg_max > 9) {
-		S.brg_max = 9;
-		mistake_flag = 1;
-	}
 	if(S.brg_min > 9 || S.brg_min > S.brg_max) {
 		S.brg_min = 9;
+		mistake_flag = 1;
+	}
+	//Двухбайтовые
+	if(S.leds_hue > 360) {
+		S.leds_hue = 200;
 		mistake_flag = 1;
 	}
 	if(S.ADC_max > 24000) {
@@ -3941,28 +3935,7 @@ bool Check_Settings(void){
 		S.ADC_min = ADC_MIN;
 		mistake_flag = 1;
 	}
-	if(S.Timer.minutes > 99) {
-		S.Timer.minutes = 15;
-		mistake_flag = 1;
-	}
-	if(S.Timer.seconds > 59) {
-		S.Timer.seconds = 0;
-		mistake_flag = 1;
-	}
-	if(S.Timer.melody > SONG_LAST) {
-		S.Timer.melody = TIMER_DEFAULT_MELODY;	//Миссия невыполнима
-		mistake_flag = 1;
-	}
-
 	for(uint8_t i=0; i<2; i++) {
-		if(S.Alarm[i].melody > SONG_LAST){
-			S.Alarm[i].melody = 0;
-			mistake_flag = 1;
-		}
-		if(S.Alarm[i].volume > 9 || S.Alarm[i].volume == 0){
-			S.Alarm[i].volume = 9;
-			mistake_flag = 1;
-		}
 		if(S.Alarm[i].duration > 20 || S.Alarm[i].duration == 0){
 			S.Alarm[i].duration = 3;
 			mistake_flag = 1;
@@ -4024,7 +3997,7 @@ void Check_All_Data(bool mistake_flag){
 		DS3231_Get_Melody(i);	
 		Reset_Alarm(i);
 		
-		Alarm[i].pause_duration = rtttl_duration(pause_sys[0], 0);
+		Alarm[i].pause_duration = rtttl_duration(PAUSE_SYS(0), 0);
 	}
 	
 	if(mistake_flag){
@@ -4046,83 +4019,35 @@ void Check_All_Data(bool mistake_flag){
 	else Set_Time_Format(1,1,1);
 }
 
+//Байт регистра часов DS3231 (BCD с флагами 12/24 и AM/PM) — в нужный формат. Возвращает
+//false, если формат уже такой и писать не нужно. Бит 7 (A1M3/A2M3 у будильников) не
+//сохраняется, как и раньше.
+//Раньше перевод был написан трижды (время и два будильника), и при переходе с 12 на 24 часа
+//флаги снимались маской ~(12/24 | AM/PM) уже после перевода в BCD. Флаг AM/PM — это бит 5,
+//а у чисел 20–23 тот же бит — двойка в десятках часов: 8–11 PM превращались в 00–03 часа
+static bool Hours_To_Format(uint8_t raw, bool h12, uint8_t *out){
+	if (((raw & DS3231_FLAG_1224) != 0) == h12) return false;
+	if (raw & DS3231_FLAG_1224) {
+		//12 → 24: 12 AM — 00, 1..11 AM — 1..11, 12 PM — 12, 1..11 PM — 13..23
+		uint8_t v = BCD_to_Dec(raw & 0x1F);
+		//Если диапазон 12 часового формата не соблюдается - авария - устанавливаем 00:00
+		*out = (v < 1 || v > 12) ? 0x00 : Dec_to_BCD(v % 12 + ((raw & DS3231_FLAG_AMPM) ? 12 : 0));
+	} else {
+		//24 → 12: 00 — 12 AM, 1..11 — AM, 12 — 12 PM, 13..23 — 1..11 PM
+		uint8_t h = BCD_to_Dec(raw & 0x3F);
+		*out = Dec_to_BCD(h % 12 ? h % 12 : 12) | DS3231_FLAG_1224 | (h >= 12 ? DS3231_FLAG_AMPM : 0);
+	}
+	return true;
+}
+
 void Set_Time_Format(bool hours_format, bool a1_hours_format, bool a2_hours_format){
 	//get fresh data
 	DS3231_Get_Data();
-	
-	//ВРЕМЯ 24 ---> 12
-	if ((DS3231_FLAG_1224 & ~DS3231._hours) && hours_format){
-		if(BCD_to_Dec(DS3231.hours) > 11){
-			//12 ..... 23
-			if (BCD_to_Dec(DS3231.hours) != 12) DS3231.hours = Dec_to_BCD(BCD_to_Dec(DS3231.hours) - 12);
-			//12 --> 12PM; 13 --> 01PM ..... 23 --> 11PM
-			DS3231_Write_Byte(DS3231_HOURS, DS3231.hours | DS3231_FLAG_1224 | DS3231_FLAG_AMPM);
-		} else {
-			//00 ..... 11
-			if (BCD_to_Dec(DS3231.hours) == 0) DS3231.hours = 0x12;	//00 --> 12AM
-			//00 --> 12AM; 01 --> 01AM ..... 11 --> 11PM
-			DS3231_Write_Byte(DS3231_HOURS, (DS3231.hours | DS3231_FLAG_1224) & ~DS3231_FLAG_AMPM);
-		}
-	}
-	//ВРЕМЯ 12 ---> 24
-	else if ((DS3231._hours & DS3231_FLAG_1224) && !hours_format){
-		if((BCD_to_Dec(DS3231.hours & ~DS3231_FLAG_AMPM) <= 12) &&
-				(BCD_to_Dec(DS3231.hours & ~DS3231_FLAG_AMPM) >= 1)) {
-			//01PM ..... 12PM --> 24h
-			if(DS3231._hours & DS3231_FLAG_AMPM) {
-				if (BCD_to_Dec(DS3231.hours & ~DS3231_FLAG_AMPM) != 12)
-					DS3231.hours = Dec_to_BCD(BCD_to_Dec(DS3231.hours & ~DS3231_FLAG_AMPM) + 12);
-				//12PM ---> 12; 01PM --> 13 ..... 11PM --> 23
-				DS3231_Write_Byte(DS3231_HOURS, DS3231.hours & ~(DS3231_FLAG_1224 | DS3231_FLAG_AMPM));
-			} else {
-				//12AM ..... 11AM --> 24h
-				if (BCD_to_Dec(DS3231.hours & ~DS3231_FLAG_AMPM) == 12) DS3231.hours = 0x00;
-				//12AM ---> 00; 01AM --> 01 ..... 11AM --> 11
-				DS3231_Write_Byte(DS3231_HOURS, DS3231.hours & ~DS3231_FLAG_1224);
-			}
-			//Если диапазон 12 часового формата не соблюдается - авария - устанавливаем 00:00
-		} else DS3231_Write_Byte(DS3231_HOURS, 0x00 & ~DS3231_FLAG_1224);
-	}
-	
 
-	for (uint8_t i=0;i<2;i++) {
-		uint8_t DS3231_A_HOURS = (i==0 ? DS3231_A1_HOURS : DS3231_A2_HOURS);
-		uint8_t a_hours_format = (i==0 ? a1_hours_format : a2_hours_format);
-		
-		//БУДИЛЬНИКИ  24 ---> 12
-		if ((DS3231_FLAG_1224 & ~DS3231.A[i]._hours) && a_hours_format){
-			if(BCD_to_Dec(DS3231.A[i].hours) > 11){
-				//12 ..... 23
-				if (BCD_to_Dec(DS3231.A[i].hours) != 12) DS3231.A[i].hours = Dec_to_BCD(BCD_to_Dec(DS3231.A[i].hours) - 12);
-				//12 --> 12PM; 13 --> 01PM ..... 23 --> 11PM
-				DS3231_Write_Byte(DS3231_A_HOURS, DS3231.A[i].hours | DS3231_FLAG_1224 | DS3231_FLAG_AMPM);
-			} else {
-				//00 ..... 11
-				if (BCD_to_Dec(DS3231.A[i].hours) == 0) DS3231.A[i].hours = 0x12;	//00 --> 12AM
-				//00 --> 12AM; 01 --> 01AM ..... 11 --> 11PM
-				DS3231_Write_Byte(DS3231_A_HOURS, (DS3231.A[i].hours | DS3231_FLAG_1224) & ~DS3231_FLAG_AMPM);
-			}
-		}
-		//БУДИЛЬНИКИ 12 ---> 24
-		else if ((DS3231.A[i]._hours & DS3231_FLAG_1224) && !a_hours_format){
-			if((BCD_to_Dec(DS3231.A[i].hours & ~DS3231_FLAG_AMPM) <= 12) && 
-					(BCD_to_Dec(DS3231.A[i].hours & ~DS3231_FLAG_AMPM) >= 1)) {
-				//01PM ..... 12PM --> 24h
-				if(DS3231.A[i]._hours & DS3231_FLAG_AMPM) {
-					if (BCD_to_Dec(DS3231.A[i].hours & ~DS3231_FLAG_AMPM) != 12) 
-						DS3231.A[i].hours = Dec_to_BCD(BCD_to_Dec(DS3231.A[i].hours & ~DS3231_FLAG_AMPM) + 12);
-					//12PM ---> 12; 01PM --> 13 ..... 11PM --> 23
-					DS3231_Write_Byte(DS3231_A_HOURS, DS3231.A[i].hours & ~(DS3231_FLAG_1224 | DS3231_FLAG_AMPM));
-				} else {
-					//12AM ..... 11AM --> 24h
-					if (BCD_to_Dec(DS3231.A[i].hours & ~DS3231_FLAG_AMPM) == 12) DS3231.A[i].hours = 0x00;
-					//12AM ---> 00; 01AM --> 01 ..... 11AM --> 11
-					DS3231_Write_Byte(DS3231_A_HOURS, DS3231.A[i].hours & ~DS3231_FLAG_1224);
-				}
-				//Если диапазон 12 часового формата не соблюдается - авария - устанавливаем 00:00
-			} else DS3231_Write_Byte(DS3231_A_HOURS, 0x00 & ~DS3231_FLAG_1224);
-		}	//else ERROR;
-	}
+	uint8_t v;
+	if (Hours_To_Format(DS3231._hours, hours_format, &v)) DS3231_Write_Byte(DS3231_HOURS, v);
+	if (Hours_To_Format(DS3231.A[0]._hours, a1_hours_format, &v)) DS3231_Write_Byte(DS3231_A1_HOURS, v);
+	if (Hours_To_Format(DS3231.A[1]._hours, a2_hours_format, &v)) DS3231_Write_Byte(DS3231_A2_HOURS, v);
 }
 
 void Set_Alarm(uint8_t Alarm_Number){
@@ -4211,7 +4136,7 @@ void Set_LEDs(void){
 		((D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) ? COLOR_A0 : COLOR_A1);
 
 		//Яркость первой и четвёртой ламп (в меню не меньше 0.1)
-		float v_main = (D.v_all < 0.1f ? ((D.menu > SETS9 || (D.state == SETTINGS && D.menu == SETS7)) ? 0.1f : D.v_all) : D.v_all);			//ЯРКОСТЬ!!!
+		uint32_t v_main = (D.v_all < V_Q16(0.1) ? ((D.menu > SETS9 || (D.state == SETTINGS && D.menu == SETS7)) ? V_Q16(0.1) : D.v_all) : D.v_all);			//ЯРКОСТЬ!!!
 
 		//Устанавливаем цвет подсветки первой лампы
 		hsv_to_rgb(color, v_main, &r, &g, &b);
@@ -4221,9 +4146,9 @@ void Set_LEDs(void){
 		setLEDcolor(1, 0, 0, 0);
 
 		//Уточняем,  в каких случаях нужна подсветка 3 лампы
-		float value2 = ((D.menu != A0_VOLUME && D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) ||
+		uint32_t value2 = ((D.menu != A0_VOLUME && D.menu >= A0_MELODY && D.menu <= A0_INTERVAL) ||
 			(D.menu != A1_VOLUME && D.menu >= A1_MELODY && D.menu <= A1_INTERVAL) ||
-			D.menu == SETS1 || D.menu == SETS5 || D.menu == SETS8 || D.menu == SETS9) ? (D.v_all < 0.1f ? (D.menu > SETS9 ? 0.1f : D.v_all) : D.v_all) : 0.0f;
+			D.menu == SETS1 || D.menu == SETS5 || D.menu == SETS8 || D.menu == SETS9) ? (D.v_all < V_Q16(0.1) ? (D.menu > SETS9 ? V_Q16(0.1) : D.v_all) : D.v_all) : 0;
 
 		//Устанавливаем цвет подсветки третьей лампы
 		hsv_to_rgb(color, (D.menu==SETS8) ? D.LEDS_min : value2, &r, &g, &b);		//ЯРКОСТЬ!!!
@@ -4236,7 +4161,7 @@ void Set_LEDs(void){
 	} else {
 		//Устанавливаем цвет и яркость одинаковые для всех ламп
 		uint16_t h = (D.menu == A0_TIME) ? COLOR_A0 : ((D.menu == A1_TIME) ? COLOR_A1 : (D.menu == TIMER ? COLOR_TIMER : (uint16_t)D.h_all));
-		float v = (D.menu > SETS9 ? (D.v_all < 0.1f ? 0.1f : D.v_all) : D.v_all);	//ЯРКОСТЬ не меньше 0.1!!!
+		uint32_t v = (D.menu > SETS9 ? (D.v_all < V_Q16(0.1) ? V_Q16(0.1) : D.v_all) : D.v_all);	//ЯРКОСТЬ не меньше 0.1!!!
 		hsv_to_rgb(h, v, &r, &g, &b);
 		setWHOLEcolor(r, g, b);
 	}
@@ -4254,9 +4179,9 @@ static void Play_Music_Ex(uint8_t play_type, uint8_t play_number, uint8_t play_v
 	if (play_type == PLAY_MELODY && play_number > SONG_LAST) play_number = 1;
 	if (play_type == PLAY_SYSTEM && play_number >= SONG_SYS_COUNT) return;
 	if (play_type == PLAY_PAUSE && play_number >= PAUSE_SYS_COUNT) return;
-	if (play_type == PLAY_SYSTEM) dlit = rtttl_load(song_sys[play_number], play_octave);
-	else if (play_type == PLAY_MELODY) dlit = rtttl_load(song[play_number], play_octave);
-	else if (play_type == PLAY_PAUSE) dlit = rtttl_load(pause_sys[play_number], play_octave);
+	if (play_type == PLAY_SYSTEM) dlit = rtttl_load(SONG_SYS(play_number), play_octave);
+	else if (play_type == PLAY_MELODY) dlit = rtttl_load(SONG(play_number), play_octave);
+	else if (play_type == PLAY_PAUSE) dlit = rtttl_load(PAUSE_SYS(play_number), play_octave);
 	rtttl_play_simple(play_type, play_volume, ramp);
 }
 
@@ -4297,39 +4222,13 @@ void Set_Octave(uint8_t melody_number, uint8_t melody_octave){
 	}
 }
 void Set_Default_Octave(void){
-//Set default octave as 1
-	for(uint8_t i = 0; i<16*8; i++)		Set_Octave(i,1);
-	//Set Special octave as 0
-//	Set_Octave(10,0);
-	Set_Octave(12,0);
-	Set_Octave(13,0);
-//	Set_Octave(19,0);
-	Set_Octave(21,0);
-	Set_Octave(22,0);
-//	Set_Octave(25,0);
-	Set_Octave(26,0);
-	Set_Octave(28,0);
-	Set_Octave(40,0);
-	Set_Octave(41,0);
-	Set_Octave(45,0);
-	Set_Octave(68,0);
-	Set_Octave(80,0);
-	Set_Octave(82,0);
-	Set_Octave(87,0);
-	Set_Octave(93,0);
-	Set_Octave(94,0);
-	Set_Octave(99,0);
-	//Set Special octave as 2
-	//	Set_Octave(1,2);
-	Set_Octave(9,2);
-	Set_Octave(30,2);
-	Set_Octave(37,2);
-	Set_Octave(48,2);
-//	Set_Octave(50,2);
-	Set_Octave(51,2);
-	Set_Octave(56,2);
-	Set_Octave(69,2);
-	Set_Octave(80,2);
+	//Сдвиг октавы по умолчанию — 1, у мелодий из списков — 0 и 2. Раньше это было 24 вызова
+	//Set_Octave() подряд (мелодии 80 сначала ставилась 0, затем 2 — осталась 2)
+	static const uint8_t octave_0[] = {12, 13, 21, 22, 26, 28, 40, 41, 45, 68, 82, 87, 93, 94, 99};
+	static const uint8_t octave_2[] = {9, 30, 37, 48, 51, 56, 69, 80};
+	for (uint8_t i = 0; i < 8; i++) S.oct[i] = 0x55555555u;		//Всем 1: по 2 бита на мелодию, 01
+	for (uint8_t i = 0; i < sizeof(octave_0); i++) Set_Octave(octave_0[i], 0);
+	for (uint8_t i = 0; i < sizeof(octave_2); i++) Set_Octave(octave_2[i], 2);
 }
 
 //Яркость ламп (D.brg_all, BRG_min, BRG_max) и подсветки (D.v_all) по освещённости adc_value.
@@ -4348,81 +4247,100 @@ void Set_Default_Octave(void){
 //интерполируется корень из яркости, а результат возводится в квадрат. Края (минимум и
 //максимум) остаются прежними, но в темноте шаги мельче. Яркость подсветки к тому же плавно
 //догоняет новое значение, без скачков.
-#define LIGHT_HYST		0.03f		//Порог гистерезиса, доля шкалы освещённости
-#define LEDS_SMOOTH		0.15f		//Доля пути к новой яркости подсветки за вызов (LIGHT_POLL_MS): ~0,3 с
+#define LIGHT_HYST		V_Q16(0.03)	//Порог гистерезиса, доля шкалы освещённости
+#define LEDS_SMOOTH		39					//Доля пути к новой яркости подсветки за вызов (LIGHT_POLL_MS), /256: ~0,15, ~0,3 с
 
-//Логарифм и корень — свои, без libm: logf из libm сообщает об ошибках через errno, а errno
-//тянет за собой структуры stdio newlib — около 400 байт ОЗУ ради двух вычислений.
-//log2(x) для x >= 1: целая часть — номер старшего бита (инструкция CLZ), дробная —
-//log2(1 + m) ≈ m + 0,3466 m (1 - m) на отрезке [0, 1). Погрешность меньше 0,01
-static float log2_approx(uint32_t x){
-	uint32_t e = 31 - __CLZ(x);
-	float m = (float)x / (float)(1UL << e) - 1.0f;
-	return (float)e + m + 0.3466f * m * (1.0f - m);
+//Всё в целых числах (доли — с 1,0 = V_ONE): раньше здесь был float, а у Cortex-M3 нет блока
+//плавающей точки, и её программная библиотека занимала около 2 КБ флеша.
+
+//a * b, где 1,0 = V_ONE. Умножение 32 × 32 → 64 бит — одна инструкция (UMULL), без библиотеки
+static inline uint32_t mul_q16(uint32_t a, uint32_t b){
+	return (uint32_t)(((uint64_t)a * b) >> 16);
 }
 
-//Квадратный корень методом Ньютона. Начальное приближение не меньше корня, поэтому
-//итерации сходятся монотонно; 12 итераций хватает для x от 0,001 до 30 (здесь только края
-//диапазонов яркости)
-static float sqrt_approx(float x){
-	if (!(x > 0.0f)) return 0.0f;
-	float g = (x > 1.0f) ? x : 1.0f;
-	for (uint8_t i = 0; i < 12; i++) g = 0.5f * (g + x / g);
-	return g;
+//log2(x) для x >= 1 в единицах 1/4096: целая часть — номер старшего бита (инструкция CLZ),
+//дробная — log2(1 + m) ≈ m + 0,3466 m (1 - m) на отрезке [0, 1). Погрешность меньше 0,01
+static uint32_t log2_q12(uint32_t x){
+	uint32_t e = 31 - __CLZ(x);
+	uint32_t m = ((e >= 12) ? (x >> (e - 12)) : (x << (12 - e))) - 4096;		//Дробная часть, 0..4095
+	return (e << 12) + m + ((((m * (4096 - m)) >> 12) * 1420) >> 12);			//0,3466 * 4096 = 1420
+}
+
+//Целая часть квадратного корня (побитовый метод)
+static uint32_t isqrt32(uint32_t x){
+	uint32_t r = 0, bit = 1UL << 30;
+	while (bit > x) bit >>= 2;
+	while (bit) {
+		if (x >= r + bit) {
+			x -= r + bit;
+			r = (r >> 1) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return r;
 }
 
 void Light_Update(void){
-	static float light_held = -1.0f;	//Освещённость с гистерезисом; меньше нуля — ещё не считалась
-	static float leds_level = -1.0f;	//Яркость подсветки по освещённости, плавно догоняет цель
+	static int32_t light_held = -1;		//Освещённость с гистерезисом, 0..V_ONE; меньше нуля — ещё не считалась
+	static int32_t leds_level = -1;		//Яркость подсветки по освещённости, плавно догоняет цель
 
-	//Освещённость по логарифмической шкале
+	//Освещённость по логарифмической шкале, 0..V_ONE
 	uint32_t adc_lo = S.ADC_min ? S.ADC_min : 1;
 	uint32_t adc_hi = S.ADC_max;
-	float l = 0.0f;
+	int32_t l = 0;
 	if (adc_hi > adc_lo) {
 		uint32_t adc = adc_value;
-		if (adc > adc_hi) adc = adc_hi;
-		if (adc < adc_lo) adc = adc_lo;
-		float log_lo = log2_approx(adc_lo);
-		l = (log2_approx(adc) - log_lo) / (log2_approx(adc_hi) - log_lo);
-		if (adc >= adc_hi) l = 1.0f;
-		if (adc <= adc_lo) l = 0.0f;
+		if (adc >= adc_hi) l = V_ONE;
+		else if (adc > adc_lo) {
+			//Логарифмы в единицах 1/4096 не больше 12 * 4096, поэтому сдвиг на 16 помещается в 32 бита
+			uint32_t log_lo = log2_q12(adc_lo);
+			l = (int32_t)(((log2_q12(adc) - log_lo) << 16) / (log2_q12(adc_hi) - log_lo));
+		}
 	}
 	//Гистерезис. Края шкалы (0 и 1) достигаются всегда, иначе в темноте или на ярком
 	//свету яркость могла бы застрять в шаге от минимума или максимума
-	if (light_held < 0.0f || l > light_held + LIGHT_HYST || l < light_held - LIGHT_HYST ||
-	    ((l == 0.0f || l == 1.0f) && l != light_held))
+	if (light_held < 0 || l > light_held + (int32_t)LIGHT_HYST || l < light_held - (int32_t)LIGHT_HYST ||
+	    ((l == 0 || l == (int32_t)V_ONE) && l != light_held))
 		light_held = l;
-	light = light_held;
+	light = (uint32_t)light_held;
 
 	//Подсветка. Минимум и максимум — как раньше: 0.99 / (10 - настройка)
-	D.LEDS_max = S.leds_max == 0 ? 0.0f : 0.99f/(10-S.leds_max);
-	D.LEDS_min = S.leds_min == 0 ? 0.0f : 0.99f/(10-S.leds_min);
-	float q_min = sqrt_approx(D.LEDS_min), q_max = sqrt_approx(D.LEDS_max);
-	float q = q_min + (q_max - q_min) * light;
-	float leds_target = q * q;
-	if (leds_level < 0.0f) leds_level = leds_target;
-	else leds_level += (leds_target - leds_level) * LEDS_SMOOTH;
+	D.LEDS_max = S.leds_max == 0 ? 0 : V_Q16(0.99) / (10 - S.leds_max);
+	D.LEDS_min = S.leds_min == 0 ? 0 : V_Q16(0.99) / (10 - S.leds_min);
+	//Корни в тех же единицах: sqrt(x / V_ONE) * V_ONE = sqrt(x * V_ONE). x не больше 0,99,
+	//поэтому x << 16 помещается в 32 бита
+	uint32_t q_min = isqrt32(D.LEDS_min << 16), q_max = isqrt32(D.LEDS_max << 16);
+	uint32_t q = q_min + mul_q16(q_max - q_min, light);
+	int32_t leds_target = (int32_t)mul_q16(q, q);
+	if (leds_level < 0) leds_level = leds_target;
+	else {
+		int32_t step = (leds_target - leds_level) * LEDS_SMOOTH / 256;
+		leds_level = step ? leds_level + step : leds_target;		//Последние единицы — сразу
+	}
 
 	//Плавное включение подсветки после старта (hsv_v_increase растёт до hsv_value_max за 2,7 с) —
 	//тоже равномерно на глаз: по квадрату, к той же конечной яркости, что и раньше.
-	//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
+	//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 256 — без шума).
 	//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
-	float ramp = hsv_v_increase / hsv_value_max;
-	if (ramp > 1.0f) ramp = 1.0f;
-	D.v_all = hsv_value_max * ramp * ramp * leds_level * D.v_noise;
+	uint32_t ramp = hsv_v_increase * V_ONE / hsv_value_max;		//Не больше 4·10^9: помещается
+	if (ramp > V_ONE) ramp = V_ONE;
+	uint32_t v = mul_q16(mul_q16(hsv_value_max, mul_q16(ramp, ramp)), (uint32_t)leds_level);
+	D.v_all = (v * D.v_noise) >> 8;
 
 	//Лампы. Минимум и максимум в целых числах (раньше (BRG_MAX-BRG_MIN)*(x/10.0 + 0.1) в double):
 	//для настроек 0..9 результат тот же
 	BRG_max = (BRG_MAX - BRG_MIN)*(S.brg_max + 1)/10 + BRG_MIN;
 	BRG_min = (BRG_MAX - BRG_MIN)*(S.brg_min + 1)/10 + BRG_MIN;
-	float p_min = sqrt_approx(BRG_min), p_max = sqrt_approx(BRG_max);
-	float p = p_min + (p_max - p_min) * light;
+	//Корни с 8 дробными битами: sqrt(BRG) * 256 = sqrt(BRG << 16)
+	uint32_t p_min = isqrt32((uint32_t)BRG_min << 16), p_max = isqrt32((uint32_t)BRG_max << 16);
+	uint32_t p = p_min + mul_q16(p_max - p_min, light);
 
 	//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —
 	//раньше здесь стоял Chg_BRG_All(), который каждый круг сбивал мигание курсора
 	//в настройках и яркость эффекта шума, выставленные прерыванием.
-	D.brg_all = (uint8_t)(p * p + 0.5f);
+	D.brg_all = (uint8_t)((p * p + 32768) >> 16);
 }
 
 //Освещённость при старте: 16 замеров подряд (АЦП работает непрерывно, ~42 мкс на замер,

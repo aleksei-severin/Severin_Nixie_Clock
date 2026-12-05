@@ -35,7 +35,7 @@ void fillBufferWhite(void);
 
 //Оттенок h (0..360°, полная насыщенность) и яркость v (0..1) -> R, G, B (0..255).
 //Целочисленный расчёт; прежние структуры rgb/hsv и hsv2rgb()/rgb2hsv() были на double.
-void hsv_to_rgb(uint16_t h, float v, uint8_t *r, uint8_t *g, uint8_t *b);
+void hsv_to_rgb(uint16_t h, uint32_t v, uint8_t *r, uint8_t *g, uint8_t *b);	//v: 0..65536 (65536 = 1)
 
 /*
 typedef struct RgbColor

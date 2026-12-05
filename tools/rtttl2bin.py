@@ -6,9 +6,9 @@
 Запускается автоматически при сборке (см. CMakeLists.txt), так что после правки
 melodies/melodies_rtttl.c достаточно пересобрать проект.
 
-Формат описан в MyLibs/melody.h: заголовок, таблица длительностей мелодии и по
-одному байту на ноту (3 бита длительности и 5 бит высоты). Мелодии, которым не
-хватает 8 длительностей или 31 полутона, хранятся по 2 байта на ноту.
+Формат описан в MyLibs/melody.h: заголовок, таблица длительностей мелодии и ноты
+сплошным потоком бит — у каждой мелодии ровно столько бит на ноту, сколько нужно ей
+(обычно 6–9). Все мелодии лежат в одном массиве, к ним ведут 16-битные смещения.
 
 Разбор строки RTTTL в точности повторяет прежнюю функцию rtttl_convert() из
 прошивки, вместе с её особенностями (неизвестная буква ноты — пауза, «#» после
@@ -32,7 +32,6 @@ OLD_PLAYER_MAX_NOTES = 499  # в старом плеере массивы был
 U32 = 0xFFFFFFFF
 U16 = 0xFFFF
 PAUSE_TONE = 3777           # так старый плеер помечал паузу (MELODY_PAUSE_TONE)
-FLAG_WIDE = 0x01            # 2 байта на ноту (MELODY_FLAG_WIDE)
 NOTE_LETTERS = {ord('c'): 1, ord('d'): 3, ord('e'): 5, ord('f'): 6,
                 ord('g'): 8, ord('a'): 10, ord('b'): 12}
 
@@ -46,7 +45,7 @@ class Melody:
         self.text, self.title, self.line = text, title, line
         self.notes = []     # (note, scale, duration_ms), как в rtttl_convert()
         self.blob = b''
-        self.wide = False
+        self.bits = 0       # бит на ноту в двоичном формате
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +301,10 @@ def to_pitches(notes):
 
 
 def encode(seq):
+    """Двоичная мелодия и число бит на ноту. Ноты — сплошной поток бит, младший бит
+    первым: у каждой ноты сначала высота h (hb бит), затем номер длительности (db бит).
+    Ширины подобраны под мелодию: hb — чтобы поместилась самая высокая нота, db — чтобы
+    поместились все разные длительности."""
     pitches = [p for p, _ in seq if p is not None]
     base = min(pitches) if pitches else 0
     span = max(pitches) - base + 1 if pitches else 0
@@ -311,36 +314,50 @@ def encode(seq):
     if len(durs) > 255 or span > 255 or not -128 <= base <= 127 or len(seq) > U16:
         raise MelodyError('мелодия не помещается в формат (слишком много длительностей, '
                           'высот или нот)')
-    wide = span > 31 or len(durs) > 8
-    out = bytearray((FLAG_WIDE if wide else 0, base & 0xFF, len(durs),
-                     len(seq) & 0xFF, len(seq) >> 8))
+    hb = span.bit_length()                  # h = 0..span (0 — пауза)
+    db = (len(durs) - 1).bit_length()       # номер длительности 0..ndur-1
+    out = bytearray((db << 4 | hb, base & 0xFF, len(durs), len(seq) & 0xFF, len(seq) >> 8))
     for d in durs:
         out += bytes((d & 0xFF, d >> 8))
     index = {d: i for i, d in enumerate(durs)}
+    acc = nacc = 0
     for p, d in seq:
         h = 0 if p is None else p - base + 1
-        if wide:
-            out += bytes((h, index[d]))
-        else:
-            out.append(index[d] << 5 | h)
-    return bytes(out), wide
+        acc |= (h | index[d] << hb) << nacc
+        nacc += hb + db
+        while nacc >= 8:
+            out.append(acc & 0xFF)
+            acc >>= 8
+            nacc -= 8
+    if nacc:
+        out.append(acc & 0xFF)
+    return bytes(out), hb + db
 
 
 def decode(blob):
-    """Python-копия чтения нот в MyLibs/melody.c — для самопроверки."""
-    flags, ndur = blob[0], blob[2]
+    """Python-копия чтения нот в MyLibs/melody.c (melody_get_note) — для самопроверки."""
+    hb, db = blob[0] & 0x0F, blob[0] >> 4
+    ndur = blob[2]
     base = blob[1] - 256 if blob[1] > 127 else blob[1]
     n = blob[3] | blob[4] << 8
     durs = [blob[5 + 2 * i] | blob[6 + 2 * i] << 8 for i in range(ndur)]
     data = blob[5 + 2 * ndur:]
-    if len(data) != n * (2 if flags & FLAG_WIDE else 1):
+    nb = hb + db
+    if len(data) != (n * nb + 7) // 8:
         raise MelodyError('самопроверка: неверная длина данных')
     seq = []
     for i in range(n):
-        if flags & FLAG_WIDE:
-            h, d = data[2 * i], data[2 * i + 1]
-        else:
-            h, d = data[i] & 0x1F, data[i] >> 5
+        pos = i * nb
+        k, shift = pos >> 3, pos & 7
+        v = 0
+        if nb:
+            v = data[k]
+            if shift + nb > 8:
+                v |= data[k + 1] << 8
+            if shift + nb > 16:
+                v |= data[k + 2] << 16
+            v >>= shift
+        h, d = v & ((1 << hb) - 1), (v >> hb) & ((1 << db) - 1)
         seq.append((None if h == 0 else base + h - 1, durs[d]))
     return seq
 
@@ -353,6 +370,8 @@ def c_comment(s):
 
 
 def write_c(path, header_name, tables):
+    """Все мелодии — в одном массиве melody_data, к ним ведут 16-битные смещения.
+    Раньше каждая мелодия была отдельным массивом, а таблицы хранили 32-битные указатели."""
     out = ['/*',
            ' * Мелодии в двоичном формате (см. MyLibs/melody.h).',
            f' * Файл создан tools/rtttl2bin.py из {SOURCE_NAME} — не редактируйте его:',
@@ -360,23 +379,29 @@ def write_c(path, header_name, tables):
            ' */',
            f'#include "{header_name}"',
            '']
+    data = []
+    offsets = {}
+    body = []
     for name in SECTIONS:
-        out.append(f'/* ---- [{name}] ---- */')
+        body.append(f'\t/* ---- {name}[] ---- */')
+        offsets[name] = []
         for i, m in enumerate(tables[name]):
-            var = f'{PREFIX[name]}_{i:02d}'
-            fmt = ', 2 байта на ноту' if m.wide else ''
+            offsets[name].append(len(data))
             title = f' {c_comment(m.title)}' if m.title else ''
-            out.append(f'/* №{i}{title} (нот: {len(m.notes)}{fmt}) */')
-            out.append(f'static const uint8_t {var}[{len(m.blob)}] = {{')
+            body.append(f'\t/* {name}[{i}]{title} (нот: {len(m.notes)}, бит на ноту: {m.bits}) */')
             for k in range(0, len(m.blob), 16):
-                out.append('\t' + ', '.join(f'0x{b:02X}' for b in m.blob[k:k + 16]) + ',')
-            out.append('};')
-        out.append('')
+                body.append('\t' + ', '.join(f'0x{b:02X}' for b in m.blob[k:k + 16]) + ',')
+            data += m.blob
+    if len(data) > U16:
+        raise MelodyError(f'мелодии занимают {len(data)} байт, а смещения 16-битные: не больше {U16}')
+    out.append(f'const uint8_t melody_data[{len(data)}] = {{')
+    out += body
+    out.append('};')
+    out.append('')
     for name in SECTIONS:
-        items = [f'{PREFIX[name]}_{i:02d}' for i in range(len(tables[name]))]
-        out.append(f'const uint8_t * const {name}[{COUNT_MACRO[name]}] = {{')
-        for k in range(0, len(items), 8):
-            out.append('\t' + ', '.join(items[k:k + 8]) + ',')
+        out.append(f'const uint16_t {name}_ofs[{COUNT_MACRO[name]}] = {{')
+        for k in range(0, len(offsets[name]), 10):
+            out.append('\t' + ', '.join(str(o) for o in offsets[name][k:k + 10]) + ',')
         out.append('};')
         out.append('')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
@@ -396,8 +421,14 @@ def write_h(path, tables):
     for name in SECTIONS:
         out.append(f'#define {COUNT_MACRO[name]:<16}{len(tables[name])}')
     out.append('')
+    out.append('//Все мелодии подряд; к каждой ведёт смещение из таблиц ниже')
+    out.append('extern const uint8_t melody_data[];')
     for name in SECTIONS:
-        out.append(f'extern const uint8_t * const {name}[{COUNT_MACRO[name]}];')
+        out.append(f'extern const uint16_t {name}_ofs[{COUNT_MACRO[name]}];')
+    out.append('')
+    out.append('//Мелодия номер n (указатель на её двоичные данные)')
+    for name, macro in (('song', 'SONG'), ('song_sys', 'SONG_SYS'), ('pause_sys', 'PAUSE_SYS')):
+        out.append(f'#define {macro + "(n)":<14}(melody_data + {name}_ofs[n])')
     out += ['', '#endif', '']
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(out))
@@ -432,7 +463,7 @@ def main(argv):
             try:
                 m.notes = parse_rtttl(m.text)
                 seq = to_pitches(m.notes)
-                m.blob, m.wide = encode(seq)
+                m.blob, m.bits = encode(seq)
                 if decode(m.blob) != seq:
                     raise MelodyError('самопроверка: раскодированные ноты не совпали')
             except MelodyError as e:
@@ -470,15 +501,19 @@ def main(argv):
     if errors:
         return 1
 
-    write_c(out_c, 'melodies.h', tables)
+    try:
+        write_c(out_c, 'melodies.h', tables)
+    except MelodyError as e:
+        print(f'{src}:1: error: {e}', file=sys.stderr)
+        return 1
     write_h(out_h, tables)
 
     total = sum(len(m.blob) for name in SECTIONS for m in tables[name])
     text = sum(len(m.text) + 1 for name in SECTIONS for m in tables[name])
-    wide = sum(m.wide for name in SECTIONS for m in tables[name])
+    bits = [m.bits for name in SECTIONS for m in tables[name]]
     counts = ', '.join(f'{name} {len(tables[name])}' for name in SECTIONS)
     print(f'Мелодии: {counts}; {total} байт вместо {text} байт текста RTTTL '
-          f'(по 2 байта на ноту: {wide})')
+          f'(бит на ноту: от {min(bits)} до {max(bits)})')
     return 0
 
 

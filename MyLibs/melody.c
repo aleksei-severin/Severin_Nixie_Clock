@@ -24,15 +24,22 @@ void melody_get_note(const uint8_t *m, uint16_t i, uint8_t octave_offset,
 {
 	const uint8_t *durs = m + 5;				//Таблица длительностей
 	const uint8_t *data = durs + 2 * m[2];		//Ноты
-	uint8_t h, d;
+	uint32_t hb = m[0] & 0x0F, db = m[0] >> 4;	//Бит на высоту и на номер длительности
+	uint32_t nb = hb + db;						//Бит на ноту, не больше 16
 
-	if (m[0] & MELODY_FLAG_WIDE) {
-		h = data[2 * i];
-		d = data[2 * i + 1];
-	} else {
-		h = data[i] & 0x1F;
-		d = data[i] >> 5;
+	//Поле ноты — с бита i * nb. Байтов читаем ровно столько, сколько оно занимает
+	//(не больше трёх): лишний байт за концом мелодии читать нельзя, это уже другая мелодия
+	uint32_t pos = (uint32_t)i * nb;
+	const uint8_t *p = data + (pos >> 3);
+	uint32_t shift = pos & 7, v = 0;
+	if (nb) {
+		v = p[0];
+		if (shift + nb > 8) v |= (uint32_t)p[1] << 8;
+		if (shift + nb > 16) v |= (uint32_t)p[2] << 16;
+		v >>= shift;
 	}
+	uint8_t h = (uint8_t)(v & ((1u << hb) - 1));
+	uint8_t d = (uint8_t)((v >> hb) & ((1u << db) - 1));
 	uint32_t duration = durs[2 * d] | ((uint32_t)durs[2 * d + 1] << 8);	//мс
 
 	uint16_t t;
