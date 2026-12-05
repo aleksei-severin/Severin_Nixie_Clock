@@ -1,7 +1,7 @@
 /*
  * Мелодии в двоичном формате (см. MyLibs/melody.h).
- * Файл создан tools/rtttl2bin.py из melodies/melodies.txt — не редактируйте его:
- * правьте melodies.txt и пересоберите проект.
+ * Файл создан tools/rtttl2bin.py из melodies/melodies_rtttl.c — не редактируйте его:
+ * правьте мелодии там и пересоберите проект.
  */
 #include "melodies.h"
 

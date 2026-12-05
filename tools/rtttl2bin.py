@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Переводит мелодии часов из текстового RTTTL в компактный двоичный формат.
 
-    python tools/rtttl2bin.py melodies/melodies.txt MyLibs/notes.h Src/melodies.c Inc/melodies.h
+    python tools/rtttl2bin.py melodies/melodies_rtttl.c MyLibs/notes.h Src/melodies.c Inc/melodies.h
 
 Запускается автоматически при сборке (см. CMakeLists.txt), так что после правки
-melodies/melodies.txt достаточно пересобрать проект.
+melodies/melodies_rtttl.c достаточно пересобрать проект.
 
 Формат описан в MyLibs/melody.h: заголовок, таблица длительностей мелодии и по
 одному байту на ноту (3 бита длительности и 5 бит высоты). Мелодии, которым не
@@ -18,6 +18,7 @@ melodies/melodies.txt достаточно пересобрать проект.
 import re
 import sys
 
+SOURCE_NAME = 'melodies/melodies_rtttl.c'     # для комментариев в созданных файлах
 SECTIONS = ('song', 'song_sys', 'pause_sys')
 PREFIX = {'song': 'song', 'song_sys': 'sys', 'pause_sys': 'pause'}
 COUNT_MACRO = {'song': 'SONG_COUNT', 'song_sys': 'SONG_SYS_COUNT', 'pause_sys': 'PAUSE_SYS_COUNT'}
@@ -49,40 +50,121 @@ class Melody:
 
 
 # ---------------------------------------------------------------------------
-# Чтение melodies.txt
+# Чтение melodies/melodies_rtttl.c
+#
+# Файл мелодий записан на C ради подсветки в VS Code, но не компилируется.
+# Из него берутся массивы song[], song_sys[], pause_sys[] из строк в кавычках
+# и комментарии // над мелодиями (названия). Строки подряд без запятой между
+# ними склеиваются в одну мелодию, как в C.
 # ---------------------------------------------------------------------------
+TOKEN = re.compile(r'''
+    (?P<space>[ \t\r\f\v]+)
+  | (?P<newline>\n)
+  | (?P<line_comment>//[^\n]*)
+  | (?P<block_comment>/\*.*?\*/)
+  | (?P<string>"[^"\\\n]*")
+  | (?P<ident>[A-Za-z_]\w*)
+  | (?P<punct>[\[\]={},;*])
+''', re.VERBOSE | re.DOTALL)
+
+
+def tokenize(path, text):
+    """(вид, текст, строка) для всего, кроме пробелов и комментариев /* */."""
+    pos, line = 0, 1
+    while pos < len(text):
+        m = TOKEN.match(text, pos)
+        if not m:
+            if text.startswith('"', pos):
+                what = 'кавычка не закрыта до конца строки (или в строке есть \\)'
+            elif text.startswith('/*', pos):
+                what = 'комментарий /* не закрыт */'
+            else:
+                what = f'непонятный символ {text[pos]!r}'
+            raise MelodyError(f'{path}:{line}: {what}')
+        kind, value = m.lastgroup, m.group()
+        if kind not in ('space', 'newline', 'block_comment'):
+            yield kind, value, line
+        line += value.count('\n')
+        pos = m.end()
+
+
 def looks_like_rtttl(comment):
     return comment.startswith('"') or re.search(r':[dob]=', comment) is not None
 
 
 def read_melodies(path):
     tables = {name: [] for name in SECTIONS}
-    current, comments = None, []
     # utf-8-sig: Блокнот Windows может сохранить файл с меткой BOM в начале
     with open(path, encoding='utf-8-sig') as f:
-        for lineno, raw in enumerate(f, 1):
-            line = raw.strip()
-            if not line:
-                continue
-            if line.startswith('#'):
-                comments.append(line[1:].strip())
-                continue
-            m = re.fullmatch(r'\[(\w+)\]', line)
-            if m:
-                current = m.group(1)
-                if current not in tables:
-                    raise MelodyError(f'{path}:{lineno}: неизвестный раздел [{current}], '
+        text = f.read()
+
+    current = None          # массив, внутри которого находимся
+    name = None             # имя массива из объявления «... имя[] = {»
+    prev = None             # предыдущая лексема вне массива
+    seen = set()            # уже прочитанные массивы
+    parts, first_line = [], 0   # строки текущей мелодии
+    comments = []
+    line = 1
+
+    def finish():
+        nonlocal parts, comments
+        melody = ''.join(s[1:-1] for s in parts).strip()
+        where = f'{path}:{first_line}'
+        if any(ord(c) < 32 or ord(c) > 126 for c in melody):
+            raise MelodyError(f'{where}: в мелодии допустимы только латинские '
+                              f'буквы, цифры и знаки ASCII')
+        colons = melody.count(':')
+        if colons != 2:
+            hint = ' — похоже, между мелодиями пропущена запятая' if colons > 2 else ''
+            raise MelodyError(f'{where}: в мелодии должно быть два двоеточия '
+                              f'(имя:настройки:ноты), а их {colons}{hint}')
+        titles = [c for c in comments if c and not looks_like_rtttl(c)]
+        tables[current].append(Melody(melody, titles[-1] if titles else '', first_line))
+        parts, comments = [], []
+
+    for kind, value, line in tokenize(path, text):
+        if current is None:
+            # Вне массива: ждём объявление «const char * const имя[] = {»
+            if kind == 'punct' and value == '[' and prev and prev[0] == 'ident':
+                name = prev[1]
+            elif kind == 'punct' and value == '{':
+                if name is None:
+                    raise MelodyError(f'{path}:{line}: перед {{ нет объявления массива '
+                                      f'вида «const char * const song[] = {{»')
+                if name not in tables:
+                    raise MelodyError(f'{path}:{line}: неизвестный массив {name}[], '
                                       f'допустимы: {", ".join(SECTIONS)}')
-                comments = []
-                continue
-            if current is None:
-                raise MelodyError(f'{path}:{lineno}: мелодия до первого раздела [song]')
-            if any(ord(c) < 32 or ord(c) > 126 for c in line):
-                raise MelodyError(f'{path}:{lineno}: в мелодии допустимы только латинские '
-                                  f'буквы, цифры и знаки ASCII')
-            titles = [c for c in comments if c and not looks_like_rtttl(c)]
-            tables[current].append(Melody(line, titles[-1] if titles else '', lineno))
-            comments = []
+                if name in seen:
+                    raise MelodyError(f'{path}:{line}: массив {name}[] объявлен второй раз')
+                seen.add(name)
+                current, name, comments = name, None, []
+            elif kind == 'string':
+                raise MelodyError(f'{path}:{line}: мелодия вне массивов '
+                                  f'{", ".join(s + "[]" for s in SECTIONS)}')
+            if kind != 'line_comment':
+                prev = (kind, value)
+            continue
+
+        # Внутри массива: строки, запятые и комментарии
+        if kind == 'line_comment':
+            comments.append(value[2:].strip())
+        elif kind == 'string':
+            if not parts:
+                first_line = line
+            parts.append(value)
+        elif kind == 'punct' and value == ',':
+            if not parts:
+                raise MelodyError(f'{path}:{line}: лишняя запятая: перед ней нет мелодии')
+            finish()
+        elif kind == 'punct' and value == '}':
+            if parts:
+                finish()
+            current, prev = None, (kind, value)
+        else:
+            raise MelodyError(f'{path}:{line}: в массиве допустимы только мелодии в кавычках, '
+                              f'запятые и комментарии, а здесь «{value}»')
+    if current is not None:
+        raise MelodyError(f'{path}:{line}: массив {current}[] не закрыт: нет }};')
     return tables
 
 
@@ -273,8 +355,8 @@ def c_comment(s):
 def write_c(path, header_name, tables):
     out = ['/*',
            ' * Мелодии в двоичном формате (см. MyLibs/melody.h).',
-           ' * Файл создан tools/rtttl2bin.py из melodies/melodies.txt — не редактируйте его:',
-           ' * правьте melodies.txt и пересоберите проект.',
+           f' * Файл создан tools/rtttl2bin.py из {SOURCE_NAME} — не редактируйте его:',
+           ' * правьте мелодии там и пересоберите проект.',
            ' */',
            f'#include "{header_name}"',
            '']
@@ -303,8 +385,8 @@ def write_c(path, header_name, tables):
 
 def write_h(path, tables):
     out = ['/*',
-           ' * Таблицы мелодий. Файл создан tools/rtttl2bin.py из melodies/melodies.txt —',
-           ' * не редактируйте его: правьте melodies.txt и пересоберите проект.',
+           f' * Таблицы мелодий. Файл создан tools/rtttl2bin.py из {SOURCE_NAME} —',
+           ' * не редактируйте его: правьте мелодии там и пересоберите проект.',
            ' */',
            '#ifndef MELODIES_H',
            '#define MELODIES_H',
@@ -340,7 +422,7 @@ def main(argv):
 
     errors = 0
     if len(tables['song']) > SONG_MAX:
-        print(f'{src}:1: error: в разделе [song] {len(tables["song"])} мелодий, '
+        print(f'{src}:1: error: в массиве song[] {len(tables["song"])} мелодий, '
               f'а номер выводится двумя лампами: не больше {SONG_MAX}', file=sys.stderr)
         errors += 1
 
@@ -354,14 +436,14 @@ def main(argv):
                 if decode(m.blob) != seq:
                     raise MelodyError('самопроверка: раскодированные ноты не совпали')
             except MelodyError as e:
-                print(f'{where}: error: [{name}] №{i}: {e}', file=sys.stderr)
+                print(f'{where}: error: {name}[{i}]: {e}', file=sys.stderr)
                 errors += 1
                 continue
             # Номер в комментарии («12 GolubojVagon») должен совпадать с настоящим:
             # именно такой сдвиг когда-то оставил часы без мелодии № 99
             num = re.match(r'(\d+)', m.title)
             if num and int(num.group(1)) != i:
-                print(f'{where}: warning: [{name}] в комментарии указан №{num.group(1)}, '
+                print(f'{where}: warning: {name}[{i}]: в комментарии указан №{num.group(1)}, '
                       f'а это мелодия №{i}', file=sys.stderr)
             if num:
                 m.title = m.title[num.end():].lstrip(' -–—.')
@@ -376,11 +458,15 @@ def main(argv):
                         problems.add('деление на ноль при расчёте ноты (o=3 и нота b без октавы?)')
                     elif t[1] == 0:
                         problems.add('нота короче одного периода: воспроизведение остановится')
+                    elif d * 1000 // t[0] > U16:
+                        # Число периодов ноты в плеере — uint16_t (melody_get_note())
+                        problems.add('нота слишком длинная для своей высоты: счётчик периодов '
+                                     'переполнится, и нота оборвётся')
             if len(seq) > OLD_PLAYER_MAX_NOTES:
                 problems.add(f'{len(seq)} нот: старый плеер вмещал {OLD_PLAYER_MAX_NOTES}, '
                              f'новый играет все')
             for text in sorted(problems):
-                print(f'{where}: warning: [{name}] №{i}: {text}', file=sys.stderr)
+                print(f'{where}: warning: {name}[{i}]: {text}', file=sys.stderr)
     if errors:
         return 1
 

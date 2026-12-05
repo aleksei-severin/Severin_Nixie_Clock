@@ -1,6 +1,6 @@
 /*
- * Таблицы мелодий. Файл создан tools/rtttl2bin.py из melodies/melodies.txt —
- * не редактируйте его: правьте melodies.txt и пересоберите проект.
+ * Таблицы мелодий. Файл создан tools/rtttl2bin.py из melodies/melodies_rtttl.c —
+ * не редактируйте его: правьте мелодии там и пересоберите проект.
  */
 #ifndef MELODIES_H
 #define MELODIES_H

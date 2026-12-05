@@ -46,16 +46,18 @@ set(APP_SOURCES
     MyLibs/melody.c
     MyLibs/ws2812.c
     MyLibs/HV509.c
-    Src/melodies.c          # создаётся из melodies/melodies.txt, см. ниже
+    Src/melodies.c          # создаётся из melodies/melodies_rtttl.c, см. ниже
 )
 
 # ---------------------------------------------------------------------------
-# Мелодии: тексты RTTTL из melodies/melodies.txt переводятся в двоичный формат
-# (Src/melodies.c, Inc/melodies.h) скриптом tools/rtttl2bin.py при каждом
-# изменении melodies.txt. Готовые файлы лежат в репозитории, поэтому без Python
-# проект тоже собирается, только правки melodies.txt в прошивку не попадут.
+# Мелодии: тексты RTTTL из melodies/melodies_rtttl.c переводятся в двоичный формат
+# (Src/melodies.c, Inc/melodies.h) скриптом tools/rtttl2bin.py при каждом его
+# изменении. melodies_rtttl.c записан на C только ради подсветки в VS Code и сам
+# не компилируется, поэтому его нет в APP_SOURCES. Готовые файлы лежат в
+# репозитории, так что без Python проект тоже собирается, только правки мелодий
+# в прошивку не попадут.
 # ---------------------------------------------------------------------------
-set(MELODIES_TXT ${CMAKE_CURRENT_SOURCE_DIR}/melodies/melodies.txt)
+set(MELODIES_SRC ${CMAKE_CURRENT_SOURCE_DIR}/melodies/melodies_rtttl.c)
 set(MELODIES_C   ${CMAKE_CURRENT_SOURCE_DIR}/Src/melodies.c)
 set(MELODIES_H   ${CMAKE_CURRENT_SOURCE_DIR}/Inc/melodies.h)
 set(RTTTL2BIN    ${CMAKE_CURRENT_SOURCE_DIR}/tools/rtttl2bin.py)
@@ -65,14 +67,14 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_custom_command(
         OUTPUT  ${MELODIES_C} ${MELODIES_H}
-        COMMAND Python3::Interpreter ${RTTTL2BIN} ${MELODIES_TXT} ${NOTES_H} ${MELODIES_C} ${MELODIES_H}
-        DEPENDS ${MELODIES_TXT} ${RTTTL2BIN} ${NOTES_H}
-        COMMENT "Мелодии: melodies/melodies.txt -> Src/melodies.c"
+        COMMAND Python3::Interpreter ${RTTTL2BIN} ${MELODIES_SRC} ${NOTES_H} ${MELODIES_C} ${MELODIES_H}
+        DEPENDS ${MELODIES_SRC} ${RTTTL2BIN} ${NOTES_H}
+        COMMENT "Мелодии: melodies/melodies_rtttl.c -> Src/melodies.c"
         VERBATIM
     )
 else()
     message(WARNING "Python 3 не найден: мелодии берутся из готового Src/melodies.c, "
-                    "правки melodies/melodies.txt в прошивку не попадут")
+                    "правки melodies/melodies_rtttl.c в прошивку не попадут")
 endif()
 
 set(HAL_DIR Drivers/STM32F1xx_HAL_Driver/Src)

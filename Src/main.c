@@ -27,7 +27,7 @@
 #include "ws2812.h"
 #include "DS3231.h"
 #include "rtttl.h"
-#include "melodies.h"		//Таблицы мелодий, создаются из melodies/melodies.txt
+#include "melodies.h"		//Таблицы мелодий, создаются из melodies/melodies_rtttl.c
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -37,7 +37,7 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 //Мелодии song[], song_sys[] и pause_sys[] хранятся в двоичном формате (см. MyLibs/melody.h).
-//Их тексты RTTTL лежат в melodies/melodies.txt, а при сборке tools/rtttl2bin.py переводит
+//Их тексты RTTTL лежат в melodies/melodies_rtttl.c, а при сборке tools/rtttl2bin.py переводит
 //их в Src/melodies.c. Число мелодий (SONG_COUNT, SONG_SYS_COUNT, PAUSE_SYS_COUNT) —
 //в Inc/melodies.h, оно считается по самому файлу мелодий.
 //Номера 1..SONG_LAST выбираются в меню, 0 у будильника — режим «новая мелодия каждый день».

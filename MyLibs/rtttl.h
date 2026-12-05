@@ -2,7 +2,7 @@
 #ifndef RTTTL_H
 #define RTTTL_H
 //Плеер мелодий: TIM2 (ШИМ на пищалку) + DMA1 Channel5. Тембр выбирает SOUND_SINE ниже.
-//Мелодии хранятся в двоичном формате, см. melody.h и melodies/melodies.txt.
+//Мелодии хранятся в двоичном формате, см. melody.h и melodies/melodies_rtttl.c.
 
 #include "stm32f1xx_hal.h"
 #include <stdint.h>
