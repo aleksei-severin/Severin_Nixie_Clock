@@ -322,6 +322,19 @@ uint8_t DS3231_A_I[2];	//прерывания будильников для пр
 //HAL_StatusTypeDef I2C_FLAG_TEST;
 uint32_t reset_flags;		//Причина последнего сброса (копия RCC->CSR при старте), см. main()
 
+//Текущее время, которое OpenOCD записывает после прошивки (tools/openocd_time.tcl).
+//Лежит по адресу 0x20000000 вне .data/.bss (секция .prog_time в линкер-скрипте):
+//стартовый код его не трогает, и оно переживает программный сброс. Если OpenOCD его
+//не записал (другой прошивальщик, отладчик), Set_Default() берёт время сборки.
+#define PROG_TIME_MAGIC 0x54494D45UL	//"TIME"
+typedef struct {
+	uint32_t magic;		//PROG_TIME_MAGIC
+	uint32_t date;		//BCD 0xYYYYMMDD
+	uint32_t time;		//BCD 0x00HHMMSS
+	uint32_t check;		//magic ^ date ^ time
+} Prog_Time_TypeDef;
+static volatile Prog_Time_TypeDef prog_time __attribute__((section(".prog_time")));
+
 /* USER CODE END 0 */
 
 /**
@@ -3559,10 +3572,19 @@ void Show_Year(void){
 	D.Lamp[1].Num = S.centuary / 10;		
 }
 void Set_Default(void){
+	//Время для DS3231: от OpenOCD, если он его передал, иначе время сборки main.c.
+	//Метку стираем сразу: следующий программный сброс не должен выставить это время снова.
+	uint32_t date = BUILD_DATE_BCD, time = BUILD_TIME_BCD;
+	if (prog_time.magic == PROG_TIME_MAGIC && prog_time.check == (PROG_TIME_MAGIC ^ prog_time.date ^ prog_time.time)) {
+		date = prog_time.date;
+		time = prog_time.time;
+	}
+	prog_time.magic = 0;
+
 	//Set Time, Date, Year if it's Software reset.
 	if (reset_flags & RCC_CSR_SFTRSTF)	{	//Флаги прочитаны и очищены в начале main()
-		
-		DS3231_Set_Time();
+
+		DS3231_Set_Time(date, time);
 
 		//Время будильников по умолчанию (раньше оставалось 00:00). Формат 24 часа, как и у
 		//времени; биты A1M1..A1M3 и A2M2, A2M3 = 0 — срабатывание по часам и минутам.
@@ -3574,7 +3596,7 @@ void Set_Default(void){
 		DS3231_Write_Byte(DS3231_A2_MINUTES, Dec_to_BCD(A1_DEFAULT_MINUTES));
 		DS3231_Write_Byte(DS3231_A2_HOURS, Dec_to_BCD(A1_DEFAULT_HOURS));
 
-		S.centuary = BUILD_YEAR/100;	//set system century by default
+		S.centuary = BCD_to_Dec(date >> 24);	//Век: DS3231 хранит только две цифры года
 		S.time_format = 0;						//24 format by default
 		S.effect_dots = 1;//////1						//DotState are flashing 1Hz
 		S.volume_menu = 2;    				//По умолчанию громкость меню 3

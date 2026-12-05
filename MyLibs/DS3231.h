@@ -132,7 +132,7 @@ void DS3231_Init(void);
 void DS3231_Get_Data(void);
 
 
-void DS3231_Set_Time(void);
+void DS3231_Set_Time(uint32_t date, uint32_t time);	//BCD: 0xYYYYMMDD, 0x00HHMMSS
 
 void DS3231_Alarm_Every_Time(uint8_t alarm_number, uint8_t enable);
 void DS3231_Alarm_Every_Min(uint8_t alarm_number);
@@ -141,6 +141,10 @@ void DS3231_Alarm_Every_Min(uint8_t alarm_number);
 
 //--------------------------------------	COMPUTE_BUILD TIME and DATE	--------------------------------------//
 
+// __DATE__ и __TIME__ раскрываются при компиляции того файла, где использованы.
+// Свежими они будут только в файлах, которые CMake перекомпилирует при каждой
+// сборке (сейчас это main.c, см. CMakeLists.txt). В других файлах BUILD_* не используйте.
+//
 // Example of __DATE__ string: "Jul 27 2012"
 // Example of __TIME__ string: "21:06:19"
 
@@ -203,3 +207,9 @@ void DS3231_Alarm_Every_Min(uint8_t alarm_number);
 #define BUILD_HOUR  ((BUILD_TIME_IS_BAD) ? 99 :  COMPUTE_BUILD_HOUR)
 #define BUILD_MIN   ((BUILD_TIME_IS_BAD) ? 99 :  COMPUTE_BUILD_MIN)
 #define BUILD_SEC   ((BUILD_TIME_IS_BAD) ? 99 :  COMPUTE_BUILD_SEC)
+
+// Время сборки в BCD, в том же виде, что принимает DS3231_Set_Time()
+#define BUILD_BCD2(x)   ((((x) / 10) << 4) | ((x) % 10))
+#define BUILD_DATE_BCD  ((uint32_t)BUILD_BCD2(BUILD_YEAR / 100) << 24 | (uint32_t)BUILD_BCD2(BUILD_YEAR % 100) << 16 | \
+                         BUILD_BCD2(BUILD_MONTH) << 8 | BUILD_BCD2(BUILD_DAY))
+#define BUILD_TIME_BCD  ((uint32_t)BUILD_BCD2(BUILD_HOUR) << 16 | BUILD_BCD2(BUILD_MIN) << 8 | BUILD_BCD2(BUILD_SEC))

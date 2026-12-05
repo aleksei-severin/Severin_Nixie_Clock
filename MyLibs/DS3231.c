@@ -392,16 +392,19 @@ void DS3231_Get_Data(void)
 	DS3231.A[1].date = DS3231.A[1]._date & 0x7F;
 }
 
-void DS3231_Set_Time(void)
-{	
-	DS3231_Write_Byte(0x00, (BUILD_SEC/10)<<4 | (BUILD_SEC%10));	//Write system seconds
-	DS3231_Write_Byte(0x01, (BUILD_MIN/10)<<4 | (BUILD_MIN%10));	//Write system minutes
-	DS3231_Write_Byte(DS3231_HOURS, (BUILD_HOUR/10)<<4 | (BUILD_HOUR%10));	//Write system hours !!!!!SET 24 hours Format!!!!!
+//Записывает время и дату. Оба числа в BCD: date = 0xYYYYMMDD, time = 0x00HHMMSS,
+//часы в 24-часовом формате. Век (YY старшие) DS3231 не хранит, он в настройках (S.centuary).
+//Секунды пишутся первыми: запись секунд обнуляет делитель DS3231, и новая секунда
+//начинается с этого момента, а остальные регистры надо успеть записать за 1 с.
+void DS3231_Set_Time(uint32_t date, uint32_t time)
+{
+	DS3231_Write_Byte(DS3231_SECONDS, time & 0xFF);
+	DS3231_Write_Byte(DS3231_MINUTES, (time >> 8) & 0xFF);
+	DS3231_Write_Byte(DS3231_HOURS, (time >> 16) & 0xFF);	//бит 12/24 = 0: 24-часовой формат
 
-	DS3231_Write_Byte(0x04, (BUILD_DAY/10)<<4 | (BUILD_DAY%10));	//Write system day
-	DS3231_Write_Byte(0x05, ((BUILD_MONTH/10)<<4 | (BUILD_MONTH%10)) & ~DS3231_FLAG_CENTURY);	//Write system month (century -> 0)
-
-	DS3231_Write_Byte(0x06, ((BUILD_YEAR%100)/10)<<4 | ((BUILD_YEAR%100)%10));	//Write system year
+	DS3231_Write_Byte(DS3231_DATE, date & 0xFF);
+	DS3231_Write_Byte(DS3231_MONTH, ((date >> 8) & 0xFF) & ~DS3231_FLAG_CENTURY);
+	DS3231_Write_Byte(DS3231_YEAR, (date >> 16) & 0xFF);
 }
 
 

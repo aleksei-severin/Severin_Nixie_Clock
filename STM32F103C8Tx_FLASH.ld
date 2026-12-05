@@ -93,6 +93,16 @@ SECTIONS
     PROVIDE_HIDDEN (__fini_array_end = .);
   } >FLASH
 
+  /* Время от программатора (prog_time в main.c): первые 16 байт ОЗУ. Адрес
+     жёстко задан и в tools/openocd_time.tcl. NOLOAD и место вне .data/.bss:
+     стартовый код эти байты не трогает, и они переживают программный сброс. */
+  .prog_time (NOLOAD) :
+  {
+    KEEP(*(.prog_time))
+  } >RAM
+  ASSERT(ADDR(.prog_time) == 0x20000000 && SIZEOF(.prog_time) == 16,
+         "prog_time должен лежать в 0x20000000 (см. tools/openocd_time.tcl)")
+
   /* Откуда стартовый код копирует инициализированные переменные */
   _sidata = LOADADDR(.data);
 

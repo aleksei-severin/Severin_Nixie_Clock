@@ -57,6 +57,7 @@
             // Основной способ: ST-Link (USB) → SWD (разъём X2).
             // Стираются только страницы, занятые прошивкой: настройки часов (0x0800FC00) сохраняются.
             // "set CPUTAPID 0" — чтобы OpenOCD не ругался на клоны STM32 (CKS32, APM32 и т.п.).
+            // После прошивки часы перезапускаются с текущим временем компьютера (tools/openocd_time.tcl).
             "label": "Прошить: ST-Link (OpenOCD)",
             "type": "process",
             "command": "openocd",
@@ -64,7 +65,10 @@
                 "-f", "interface/stlink.cfg",
                 "-c", "set CPUTAPID 0",
                 "-f", "target/stm32f1x.cfg",
-                "-c", "program build/release/Nixie_Clock_V3.9.elf verify reset exit"
+                "-f", "tools/openocd_time.tcl",
+                "-c", "program build/release/Nixie_Clock_V3.9.elf verify",
+                "-c", "nixie_reset_with_time",
+                "-c", "shutdown"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
@@ -107,7 +111,7 @@
         },
         {
             // Без кнопки: программный сброс заставляет прошивку сбросить настройки
-            // и записать время сборки в DS3231 (см. README), случайный клик ни к чему.
+            // и записать в DS3231 текущее время компьютера (см. README), случайный клик ни к чему.
             "label": "Перезапустить часы (ST-Link)",
             "type": "process",
             "command": "openocd",
@@ -115,7 +119,10 @@
                 "-f", "interface/stlink.cfg",
                 "-c", "set CPUTAPID 0",
                 "-f", "target/stm32f1x.cfg",
-                "-c", "init; reset run; exit"
+                "-f", "tools/openocd_time.tcl",
+                "-c", "init",
+                "-c", "nixie_reset_with_time",
+                "-c", "shutdown"
             ],
             "options": {
                 "cwd": "${workspaceFolder}",
