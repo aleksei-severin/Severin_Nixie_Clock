@@ -3813,12 +3813,19 @@ void Set_Default(void){
 		//Время будильников по умолчанию (раньше оставалось 00:00). Формат 24 часа, как и у
 		//времени; биты A1M1..A1M3 и A2M2, A2M3 = 0 — срабатывание по часам и минутам.
 		//Регистры даты будильников не трогаем: в них номер мелодии (DS3231_Set_Melody ниже).
-		//Включены будильники или нет, не меняется: это бит A1IE/A2IE в DS3231 (см. DS3231_Init).
 		DS3231_Write_Byte(DS3231_A1_SECONDS, 0x00);
 		DS3231_Write_Byte(DS3231_A1_MINUTES, Dec_to_BCD(A0_DEFAULT_MINUTES));
 		DS3231_Write_Byte(DS3231_A1_HOURS, Dec_to_BCD(A0_DEFAULT_HOURS));
 		DS3231_Write_Byte(DS3231_A2_MINUTES, Dec_to_BCD(A1_DEFAULT_MINUTES));
 		DS3231_Write_Byte(DS3231_A2_HOURS, Dec_to_BCD(A1_DEFAULT_HOURS));
+
+		//Будильники после прошивки выключены: раньше включённый будильник оставался включённым
+		//и со временем по умолчанию мог неожиданно зазвонить. Сбрасываем разрешения A1IE/A2IE
+		//в регистре управления (по ним DS3231_Init() решит, что будильники выключены) и флаги
+		//срабатывания A1F/A2F. Регистр управления читаем заново, чтобы не задеть другие биты
+		DS3231_Get_Data();
+		DS3231_Write_Byte(DS3231_CONTROL, DS3231.control & ~(DS3231_FLAG_A1IE | DS3231_FLAG_A2IE));
+		DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~(DS3231_FLAG_A1F | DS3231_FLAG_A2F));
 
 		S.centuary = BCD_to_Dec(date >> 24);	//Век: DS3231 хранит только две цифры года
 		S.time_format = 0;						//24 format by default
