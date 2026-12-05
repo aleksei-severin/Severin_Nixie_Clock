@@ -129,10 +129,12 @@ void DS3231_Write_Date(uint8_t date_bcd, uint8_t month_bcd);	//День и ме�
 
 void DS3231_Init(void);
 
-void DS3231_Get_Data(void);
+bool DS3231_Get_Data(void);		//false — DS3231 не ответил, в структуре прежние значения
+extern volatile uint32_t DS3231_last_ok;	//HAL_GetTick() последнего удачного чтения
 
 
 void DS3231_Set_Time(uint32_t date, uint32_t time);	//BCD: 0xYYYYMMDD, 0x00HHMMSS
+void DS3231_Clear_OSF(void);		//Время снова верное: сбросить флаг остановки генератора
 
 void DS3231_Alarm_Every_Time(uint8_t alarm_number, uint8_t enable);
 void DS3231_Alarm_Every_Min(uint8_t alarm_number);

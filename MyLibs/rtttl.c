@@ -18,7 +18,7 @@ static const uint8_t * volatile cur_melody = 0;
 static volatile uint8_t cur_octave = 0;
 static volatile uint16_t cur_length = 0;
 
-volatile uint8_t volume;		//Громкость: 0..13 (громкость из настроек 0..9, умноженная на 3/2)
+volatile uint8_t volume;		//Громкость: синтез — настройка 0..9; прежний плеер — ширина импульса 0..13
 
 
 //play_time - time in mS for full play with repeats N*(ringtone -> pause), N - number of repeats
@@ -97,6 +97,22 @@ uint32_t rtttl_duration(const uint8_t *melody, uint8_t octave_offset)
 //Отсюда приращение = SINE_K / tone; константа хранится сдвинутой на 8 бит, чтобы влезть в 32 бита
 #define SINE_K_SHR8			((uint32_t)((250000ULL * (SINE_ARR + 1) << 24) / 72000000UL))
 
+//Нарастание громкости (VOLUME_RAMP_MS, VOLUME_RAMP_DB в rtttl.h). Множитель размаха s_ramp
+//в Q24 растёт с 1/10 (-20 дБ) до 1 одинаковыми долями за каждое заполнение половины буфера
+//(раз в 1,82 мс): s_ramp += s_ramp * RAMP_K / 2^16. За RAMP_FILLS заполнений он вырастает
+//в e^(RAMP_K * RAMP_FILLS / 2^16) = 10 раз. 150902 = ln(10) * 2^16
+#define RAMP_ONE			(1UL << 24)
+#define RAMP_FILLS			((uint32_t)((uint64_t)VOLUME_RAMP_MS * SINE_FS_X100 / (SINE_HALF * 100000ULL)))
+#define RAMP_K				((150902UL * VOLUME_RAMP_DB / 20 + RAMP_FILLS / 2) / RAMP_FILLS)
+#define RAMP_START			((uint32_t)(RAMP_ONE / 10))		//-20 дБ
+_Static_assert(VOLUME_RAMP_DB == 20, "RAMP_START рассчитан на 20 дБ: поменяйте его вместе с VOLUME_RAMP_DB");
+_Static_assert(RAMP_K > 0 && RAMP_K < 2000, "VOLUME_RAMP_MS: слишком быстрое или медленное нарастание");
+
+//Размах для громкости 0..9 в долях от полного, Q16: шаги по 2,75 дБ от -22 дБ до 0 дБ
+static const uint16_t volume_q16[VOLUME_LEVELS + 1] = {
+	0, 5206, 7145, 9806, 13458, 18470, 25350, 34792, 47750, 65535
+};
+
 _Static_assert(SINE_ARR + 1 == 2048, "число отсчётов ноты считается как periods * tone * 9 / 64");
 _Static_assert(SINE_DEPTH > 0 && SINE_DEPTH <= 100, "SINE_DEPTH: от 1 до 100 %");
 _Static_assert(SINE_PULSE_US == 0 || (SINE_PULSE_US >= 50 && SINE_PULSE_US <= 2000),
@@ -136,6 +152,8 @@ static uint8_t s_shape_pending;		//Есть новая ширина, ждёт н
 static uint32_t s_left;				//Сколько отсчётов осталось до конца ноты
 static uint32_t s_release;			//За сколько отсчётов до конца ноты начинать затухание
 static uint32_t s_amp;				//Размах на этой громкости, тики ШИМ * 256
+static uint32_t s_ramp = RAMP_ONE;	//Множитель нарастания громкости, Q24 (RAMP_ONE — нарастание закончено)
+static uint32_t s_amp_now;			//Размах с учётом нарастания: s_amp * s_ramp, тики ШИМ * 256
 static uint32_t s_cur;				//Текущий размах с учётом огибающей, тики ШИМ * 256
 static uint32_t s_up, s_down;		//Шаг огибающей за отсчёт: нарастание и затухание
 static uint8_t s_silent;			//Текущая нота — пауза
@@ -226,15 +244,28 @@ static void sine_next_note(void)
 	sine_slopes();
 }
 
+//Размах с учётом нарастания громкости
+static void sine_amp_update(void)
+{
+	s_amp_now = (s_ramp >= RAMP_ONE) ? s_amp : (uint32_t)(((uint64_t)s_amp * s_ramp) >> 24);
+}
+
 //Заполнить половину буфера отсчётами
 static void sine_fill(uint16_t *dst)
 {
+	//Нарастание громкости: один шаг на половину буфера
+	if (s_ramp < RAMP_ONE) {
+		s_ramp += ((s_ramp >> 8) * RAMP_K) >> 8;
+		if (s_ramp > RAMP_ONE) s_ramp = RAMP_ONE;
+		sine_amp_update();
+	}
+
 	for (uint32_t k = 0; k < SINE_HALF; k++) {
 		if (s_left == 0 && !s_finished) sine_next_note();
 		if (s_left) s_left--;
 
 		//Огибающая: размах плавно идёт к цели — громкости ноты или нулю
-		uint32_t target = (s_silent || s_finished || s_left < s_release) ? 0 : s_amp;
+		uint32_t target = (s_silent || s_finished || s_left < s_release) ? 0 : s_amp_now;
 		if (s_cur < target) {
 			s_cur += s_up;
 			if (s_cur > target) s_cur = target;
@@ -289,17 +320,22 @@ void rtttl_init(void)
 	HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 1, 0);
 }
 
-void rtttl_play_simple(uint8_t play_type, uint8_t v)
+void rtttl_play_simple(uint8_t play_type, uint8_t v, bool ramp)
 {
 	uint32_t primask = __get_PRIMASK();
 	__disable_irq();
 
-	if (v > 13) v = 13;				//Громкость 9 * 3/2; больше дало бы скважность выше 100%
+	if (v > VOLUME_LEVELS) v = VOLUME_LEVELS;
 	volume = v;
 	song_execution = play_type;
 
-	//Размах этой громкости и шаги огибающей под него
-	s_amp = ((uint32_t)SINE_AMP_MAX * v / 13u) << 8;
+	//Размах этой громкости (логарифмическая шкала) и шаги огибающей под него.
+	//SINE_AMP_MAX * 65535 >> 8 — это SINE_AMP_MAX << 8 без последней доли
+	s_amp = ((uint32_t)SINE_AMP_MAX * volume_q16[v]) >> 8;
+	//Нарастание начинается заново или отменяется: следующий звук после будильника
+	//(пауза, повтор мелодии) идёт сразу на своей громкости
+	s_ramp = ramp ? RAMP_START : RAMP_ONE;
+	sine_amp_update();
 	sine_slopes();
 
 	ii = 0;
@@ -397,10 +433,14 @@ void rtttl_init(void)
 {
 }
 
-void rtttl_play_simple(uint8_t play_type, uint8_t v) {
+//Громкость здесь — ширина импульса в тиках TIM2, как и раньше: настройка 0..9 * 3/2.
+//Логарифмической шкалы и нарастания у прежнего плеера нет (ramp не используется)
+void rtttl_play_simple(uint8_t play_type, uint8_t v, bool ramp) {
+	(void)ramp;
 
 	//Установить громкость воспроизведения
-	volume = v;
+	if (v > VOLUME_LEVELS) v = VOLUME_LEVELS;
+	volume = v * 3 / 2;
 
 	song_execution = play_type;
 	//Один беззвучный период только запускает цепочку: по окончании DMA

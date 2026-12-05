@@ -3,12 +3,24 @@
 #include "i2c_er.h"
 #include "main.h"
 #define DS3231_addr 	0x68
-//Сколько раз DS3231_Get_Data() пробует прочитать DS3231 за один вызов. Хватает, чтобы
-//прошли все ступени восстановления (5-я, 6-я и 8-я попытки), и цикл не может стать вечным.
+//Сколько раз DS3231_Get_Data() пробует прочитать DS3231 за один вызов, если данные неверны
+//(например, после первого включения DS3231). Хватает, чтобы прошли ступени исправления
+//регистров (6-я и 7-я попытки), и цикл не может стать вечным.
 #define DS3231_READ_ATTEMPTS	10
+//Таймаут одной передачи I2C, мс. Чтение 19 регистров на 88 кГц длится около 2,3 мс.
+//Раньше было 1000 мс: если DS3231 не отвечал, основной цикл (меню, кнопки) замирал
+//на десятки секунд
+#define DS3231_I2C_TIMEOUT		10
+//Сколько раз за один вызов DS3231_Get_Data() DS3231 может не ответить: после второй
+//неудачи модуль I2C настраивается заново, после третьей вызов сдаётся до следующего опроса
+#define DS3231_I2C_FAILURES		3
 
 //------------------------------------------------- Объявление глобальных перемннных -----------------------------------------//
 static void MX_I2C1_Init(void);
+
+//HAL_GetTick() последнего удачного чтения DS3231. По нему main.c показывает, что связи
+//с DS3231 нет (цифры часто мигают)
+volatile uint32_t DS3231_last_ok;
 
 extern void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave);
 extern volatile DS3231_Struct_TypeDef DS3231;
@@ -54,11 +66,11 @@ void DS3231_Write_Byte(uint8_t address, uint8_t d)
 	data[1] = d;
 	
 //	I2C_ClearBusyFlagErratum(&hi2c1, 1);/////////
-	uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 2, 1000);
+	uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 2, DS3231_I2C_TIMEOUT);
 
 	if(status != HAL_OK)
 	{
-		I2C_ClearBusyFlagErratum(&hi2c1, 100);
+		I2C_ClearBusyFlagErratum(&hi2c1, 2);
 	}
 }
 
@@ -72,10 +84,10 @@ void DS3231_Write_Date(uint8_t date_bcd, uint8_t month_bcd)
 	data[1] = date_bcd;
 	data[2] = (month_bcd & ~DS3231_FLAG_CENTURY) | (DS3231._month & DS3231_FLAG_CENTURY);
 
-	uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 3, 1000);
+	uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 3, DS3231_I2C_TIMEOUT);
 	if(status != HAL_OK)
 	{
-		I2C_ClearBusyFlagErratum(&hi2c1, 100);
+		I2C_ClearBusyFlagErratum(&hi2c1, 2);
 	}
 }
 
@@ -103,135 +115,82 @@ void DS3231_Init(void)
 }
 
 
-void DS3231_Get_Data(void)
+//Прочитать регистры 0x00..0x12 одной передачей
+static bool DS3231_Read(uint8_t *data)
+{
+	data[0] = 0x00;
+	if (HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 1, DS3231_I2C_TIMEOUT) != HAL_OK) return false;
+	return HAL_I2C_Master_Receive(&hi2c1, 0xD0, data, 19, DS3231_I2C_TIMEOUT) == HAL_OK;
+}
+
+//Восстановить связь: освободить шину тактами SCL и заново настроить модуль I2C.
+//Раньше то же самое шло с паузами в сумме больше 2 с
+static void DS3231_I2C_Recover(void)
+{
+	I2C_ClearBusyFlagErratum(&hi2c1, 2);
+	__HAL_RCC_I2C1_FORCE_RESET();
+	__HAL_RCC_I2C1_RELEASE_RESET();
+	MX_I2C1_Init();
+}
+
+//Прочитать DS3231 в структуру DS3231. Возвращает false, если DS3231 не ответил:
+//тогда в структуре остаются прежние значения.
+//
+//Раньше перед каждым чтением стояли две паузы HAL_Delay(2), и вызов занимал 7–8 мс
+//вместо 2,3 мс. Основной цикл делал до трёх таких чтений за круг, и круг длился 20–25 мс.
+//
+//Флаг OSF («генератор останавливался, время неверно») больше не сбрасывается здесь
+//молча: пока он стоит, часы мигают временем, а сбрасывает его установка времени
+//(DS3231_Clear_OSF)
+bool DS3231_Get_Data(void)
 {
 	uint8_t data[25];
-	
-	uint8_t stetchic = 0;
-//	uint16_t check_sum[3];	//check_sum для проверки валидности принятых данных
 
-	//I2C_ClearBusyFlagErratum(&hi2c1, 50);
+	uint8_t stetchic = 0;		//Сколько раз подряд прочитаны неверные данные
 	uint8_t DS3231__control;
 	uint8_t DS3231__control_status;
 	uint8_t DS3231__day;
 	uint8_t DS3231__date;
-	
-/*	do {
-		for(uint8_t t = 0; t < 2; t++){
-			do {
-				check_sum[t] = 0;
-				
-				uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 1, 30);
 
-				if(status != HAL_OK)
-				{
-					I2C_ClearBusyFlagErratum(&hi2c1, 2);
-				}
-
-				status = HAL_I2C_Master_Receive(&hi2c1, 0xD0, data, 19, 30);
-
-				if(status != HAL_OK)
-				{
-					I2C_ClearBusyFlagErratum(&hi2c1, 2);
-				}
-
-				DS3231__control = data[0x0E];
-				DS3231__control_status = data[0x0F];
-				DS3231__day = data[0x03];
-				DS3231__date = data[0x04];
-				
-				if (stetchic > 1) {
-					
-					stetchic = 0;
-					
-					if (DS3231__control & DS3231_FLAG_EOSC) DS3231_Write_Byte(DS3231_CONTROL, DS3231__control & ~DS3231_FLAG_EOSC);
-					
-					if (DS3231__control & DS3231_FLAG_BBSQW) DS3231_Write_Byte(DS3231_CONTROL, DS3231__control & ~DS3231_FLAG_BBSQW);
-					
-					//Если выход 32 кГц разрешен, значит это первое включение и необходима настройка
-					if (DS3231__control_status & DS3231_FLAG_EN32KHZ) {
-						DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_EN32KHZ);
-						//INTCN bit is set to logic 1, then a match between the timekeeping registers and either of the alarm registers activates the INT/SQW output (if the alarm is also enabled)
-						DS3231_Write_Byte(DS3231_CONTROL, DS3231__control | DS3231_FLAG_INTCN);
-						DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & ~(DS3231_FLAG_A1F | DS3231_FLAG_A2F));		//Reset alarms							
-						DS3231_Write_Byte(DS3231_CONTROL, DS3231.control & ~(DS3231_FLAG_A1IE | DS3231_FLAG_A2IE));		//Off interrupts from alarms		
-					}
-					
-					if (DS3231__control_status & DS3231_FLAG_OSF) DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_OSF);
-					
-					//HAL_Delay(5);
-						//I2C_ClearBusyFlagErratum(&hi2c1, 10);					
-						//DS3231_Write_Byte(DS3231_CONTROL, ((DS3231_control & ~(DS3231_FLAG_EOSC | DS3231_FLAG_BBSQW)) | DS3231_FLAG_INTCN));
-						//I2C_ClearBusyFlagErratum(&hi2c1, 10);
-					//HAL_Delay(1);
-						//http://microsin.net/adminstuff/hardware/ds3231-extremely-accurate-rtc.html
-				}
-
-				
-				//Увеличили счетчик некорректных данных
-				stetchic++;
-				
-				for (uint8_t z = 0x01; z <= 0x0F; z++){
-					check_sum[t] += data[z];
-				}				
-				
-				//Если данные невалидны - запрашиваем их снова.
-			} while((DS3231__control_status & DS3231_FLAG_OSF) || (DS3231__control_status & DS3231_FLAG_EN32KHZ) ||//
-			(DS3231__control & (DS3231_FLAG_EOSC | DS3231_FLAG_BBSQW)) || (~DS3231__control & DS3231_FLAG_INTCN) || DS3231__day == 0 || DS3231__date == 0);
-			
-			stetchic = 0;
-		}
-	} while (0 != (check_sum[0] & ~check_sum[1]));
-*/	
-	
 	uint8_t attempts = 0;		//Сколько раз уже читали DS3231 в этом вызове
+	uint8_t failures = 0;		//Сколько из них не удалось из-за ошибки I2C
 	bool read_ok = false;		//Последнее чтение прошло без ошибок I2C
 
 	do {
-		//Попыток ограниченное число, поэтому долгое восстановление связи с DS3231
-		//не должно приводить к перезагрузке сторожевым таймером
 		Watchdog_Refresh();
-		HAL_Delay(2);
-		data[0] = 0x00;
-//		I2C_ClearBusyFlagErratum(&hi2c1, 1);/////////
-		uint32_t status = HAL_I2C_Master_Transmit(&hi2c1, 0xD0, data, 1, 1000);
-		read_ok = (status == HAL_OK);
+		if (attempts) HAL_Delay(1);		//Повтор — после короткой паузы, первое чтение сразу
+		attempts++;
 
-		if(status != HAL_OK)
-		{
-			I2C_ClearBusyFlagErratum(&hi2c1, 100);
-		}
-		HAL_Delay(2);
-		status = HAL_I2C_Master_Receive(&hi2c1, 0xD0, data, 19, 1000);
-		if (status != HAL_OK) read_ok = false;
-
-		if(status != HAL_OK)
-		{
-			I2C_ClearBusyFlagErratum(&hi2c1, 100);
+		read_ok = DS3231_Read(data);
+		if (!read_ok) {
+			failures++;
+			//DS3231 не отвечает: прекращаем попытки до следующего опроса
+			if (failures >= DS3231_I2C_FAILURES) break;
+			//Шина могла «зависнуть» (DS3231 держит SDA), а со второй неудачи — и сам модуль I2C
+			if (failures == 2) DS3231_I2C_Recover();
+			else I2C_ClearBusyFlagErratum(&hi2c1, 2);
+			continue;
 		}
 
 		DS3231__control = data[0x0E];
 		DS3231__control_status = data[0x0F];
 		DS3231__day = data[0x03];
-		DS3231__date = data[0x04];	
-		
+		DS3231__date = data[0x04];
+
+		//Дальше регистры чинятся по прочитанным значениям — только при удачном чтении,
+		//иначе в DS3231 записались бы случайные биты (например, сбросились бы разрешения
+		//будильников)
+
 		if (stetchic > 4) {
-			DS3231_Write_Byte(DS3231_CONTROL_STAT, 0x80/*DS3231__control_status & ~DS3231_FLAG_OSF*/);
-			HAL_Delay(200);
-			DS3231_Write_Byte(DS3231_CONTROL_STAT, 0x00/*DS3231__control_status & ~DS3231_FLAG_OSF*/);
-			HAL_Delay(200);
-			//ВНАЧАЛЕ ЗАПУСКАЕМ ГЕНЕРАТОР, ЭТО ВАЖНО!!! ИНАЧЕ КРАШ
-			//DS3231_Write_Byte(DS3231_CONTROL_STAT, 0x00/*DS3231__control_status & ~DS3231_FLAG_OSF*/);
-			//HAL_Delay(300);
+			//Выход 32 кГц так и остался включённым (так бывает после первого включения DS3231).
+			//Раньше здесь писались 0x80 и 0x00 с паузами по 200 мс: это сбрасывало заодно OSF
+			//(часы не узнавали, что время неверно) и флаги будильников (терялось срабатывание).
+			//Теперь гасится только EN32KHZ; запись единиц в A1F и A2F их не меняет
+			DS3231_Write_Byte(DS3231_CONTROL_STAT, (DS3231__control_status & DS3231_FLAG_OSF) | DS3231_FLAG_A1F | DS3231_FLAG_A2F);
+			HAL_Delay(2);
 		}
-		
-		//Чинить регистры по прочитанным значениям можно, только если чтение удалось:
-		//иначе в data[] мусор, и в DS3231 записались бы случайные биты (например,
-		//сбросились бы разрешения будильников)
-		if (stetchic > 5 && read_ok) {
-			
-			//stetchic = 0;
-			//if (DS3231__control_status & DS3231_FLAG_OSF) DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_OSF);
+
+		if (stetchic > 5) {
 			
 			if (DS3231__control & DS3231_FLAG_EOSC) {
 				HAL_Delay(5);
@@ -283,32 +242,13 @@ void DS3231_Get_Data(void)
 			}
 		}
 		
-		if (stetchic > 7){  
-			stetchic = 0;
-			//HAL_Delay(10);
-			//DS3231_Write_Byte(DS3231_CONTROL_STAT, 0x00);
-			HAL_Delay(100);
-			I2C_ClearBusyFlagErratum(&hi2c1, 1000);
-			HAL_Delay(100);
-			//I2C_ClearBusyFlagErratum(&hi2c1, 1000);
-			__HAL_RCC_I2C1_CLK_ENABLE();
-			HAL_Delay(500);
-			__HAL_RCC_I2C1_FORCE_RESET();
-			HAL_Delay(500);
-			Watchdog_Refresh();		//Паузы восстановления I2C в сумме дольше 2 с, делим их пополам
-			__HAL_RCC_I2C1_RELEASE_RESET();
-			HAL_Delay(500);	
-			MX_I2C1_Init();
-			HAL_Delay(500);
-		}
-		
 		//сброс флагов будильника, если будильник отключен
-		if (read_ok && (~DS3231__control & DS3231_FLAG_A1IE) && (DS3231__control_status & DS3231_FLAG_A1F)) {
+		if ((~DS3231__control & DS3231_FLAG_A1IE) && (DS3231__control_status & DS3231_FLAG_A1F)) {
 			HAL_Delay(5);
 			DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_A1F);		//Reset alarm 1 flag
 			HAL_Delay(5);
 		}
-		if (read_ok && (~DS3231__control & DS3231_FLAG_A2IE) && (DS3231__control_status & DS3231_FLAG_A2F)) {
+		if ((~DS3231__control & DS3231_FLAG_A2IE) && (DS3231__control_status & DS3231_FLAG_A2F)) {
 			HAL_Delay(5);
 			DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231__control_status & ~DS3231_FLAG_A2F);		//Reset alarm 2 flag
 			HAL_Delay(5);
@@ -316,45 +256,28 @@ void DS3231_Get_Data(void)
 		
 		//Нулевые день недели или дата бывают только при сбое DS3231. Раньше цикл
 		//ждал, пока они «исправятся сами», и часы зависали навсегда; теперь пишем 1.
-		if (read_ok && DS3231__day == 0) {
+		if (DS3231__day == 0) {
 			DS3231_Write_Byte(DS3231_DAY, 1);
 			HAL_Delay(2);
 		}
-		if (read_ok && DS3231__date == 0) {
+		if (DS3231__date == 0) {
 			DS3231_Write_Byte(DS3231_DATE, 1);
 			HAL_Delay(2);
 		}
 
 		//Увеличили счетчик некорректных данных
 		stetchic++;
-		attempts++;
 		
-		//Если данные невалидны - запрашиваем их снова.
+		//Если данные невалидны - запрашиваем их снова (OSF сюда больше не входит, см. выше)
 	} while(attempts < DS3231_READ_ATTEMPTS && (!read_ok ||
-	(DS3231__control_status & DS3231_FLAG_OSF) || /*(DS3231__control_status & DS3231_FLAG_BSY) || */ (DS3231__control_status & DS3231_FLAG_EN32KHZ) || 
+	(DS3231__control_status & DS3231_FLAG_EN32KHZ) || 
 	(DS3231__control & (DS3231_FLAG_EOSC | DS3231_FLAG_BBSQW)) || (~DS3231__control & DS3231_FLAG_INTCN) || DS3231__day == 0 || DS3231__date == 0 || 
 	((~DS3231__control & DS3231_FLAG_A1IE) && (DS3231__control_status & DS3231_FLAG_A1F)) || ((~DS3231__control & DS3231_FLAG_A2IE) && (DS3231__control_status & DS3231_FLAG_A2F))));
-	
-	stetchic = 0;
-	
-	
-	
-	/*for(uint8_t i = 0; i < 2; i++) 
-	{
-		I2CErrorHandling(&hi2c1, HAL_OK);
-		uint8_t DS3231_A_DATE = (i==0 ? DS3231_A1_DATE : DS3231_A2_DATE);
-		uint8_t melody = DS3231.A[i]._date & ~DS3231_FLAG_A1M4;
-		
-		//Записать 1 мелодию в EEPROM, если значение невалидно
-		if(melody == 0 || melody > 99) DS3231_Write_Byte(DS3231_A_DATE, 0x81);
-		//Установить бит AM4, если он сброшен
-		I2CErrorHandling(&hi2c1, HAL_OK);
-		if((~DS3231.A[i]._date & DS3231_FLAG_A1M4)) DS3231_Write_Byte(DS3231_A_DATE, melody | DS3231_FLAG_A1M4);
-	}*/
 
 	//DS3231 так и не ответил: оставляем прежние значения, а не мусор из буфера.
-	//Часы продолжат работать и попробуют снова на следующем круге основного цикла.
-	if (!read_ok) return;
+	//Часы продолжат работать и попробуют снова при следующем опросе.
+	if (!read_ok) return false;
+	DS3231_last_ok = HAL_GetTick();
 
 	DS3231.seconds = data[0x00];// & 0x7F;
 	DS3231.minutes = data[0x01];// & 0x7F;
@@ -390,6 +313,7 @@ void DS3231_Get_Data(void)
 	DS3231.A[1].minutes = DS3231.A[1]._minutes & 0x7F;
 	DS3231.A[1].hours = DS3231.A[1]._hours & 0x3F;
 	DS3231.A[1].date = DS3231.A[1]._date & 0x7F;
+	return true;
 }
 
 //Записывает время и дату. Оба числа в BCD: date = 0xYYYYMMDD, time = 0x00HHMMSS,
@@ -405,6 +329,18 @@ void DS3231_Set_Time(uint32_t date, uint32_t time)
 	DS3231_Write_Byte(DS3231_DATE, date & 0xFF);
 	DS3231_Write_Byte(DS3231_MONTH, ((date >> 8) & 0xFF) & ~DS3231_FLAG_CENTURY);
 	DS3231_Write_Byte(DS3231_YEAR, (date >> 16) & 0xFF);
+
+	DS3231_Clear_OSF();
+}
+
+//Время снова верное: сбросить флаг OSF («генератор останавливался»). Пока он стоит,
+//часы мигают временем (см. Display_Effects_1ms в main.c). Вызывается после установки
+//времени. A1F и A2F пишутся единицами: запись единицы их не меняет, поэтому срабатывание
+//будильника, случившееся после последнего чтения, не потеряется
+void DS3231_Clear_OSF(void)
+{
+	DS3231_Write_Byte(DS3231_CONTROL_STAT, (DS3231.control_status & ~DS3231_FLAG_OSF) | DS3231_FLAG_A1F | DS3231_FLAG_A2F);
+	DS3231.control_status &= ~DS3231_FLAG_OSF;		//Мигание прекращается сразу, не дожидаясь опроса
 }
 
 

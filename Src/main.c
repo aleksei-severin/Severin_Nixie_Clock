@@ -63,6 +63,18 @@ _Static_assert(A0_DEFAULT_HOURS < 24 && A0_DEFAULT_MINUTES < 60 &&
 //Максимальная громкость (шкала 0..9): с ней после прошивки играет SONG_FIRST_START
 #define VOLUME_MAX					9
 
+//Основной цикл без пауз проходит круг за доли миллисекунды, поэтому медленная работа идёт
+//по часам SysTick. Раньше всё это делалось на каждом круге, а круг растягивали паузы внутри
+//чтения DS3231 (20–25 мс)
+#define DS3231_POLL_MS			10		//Опрос DS3231 (время, флаги будильников), мс
+#define DS3231_RETRY_MS			1000	//Если DS3231 не ответил — следующая попытка через, мс
+//Датчик света и подсветка, мс (фильтр АЦП — ADC_BUF замеров, 0,85 с). Не 20 мс: лампы
+//освещения мерцают с частотой 100 Гц, и при опросе ровно 50 раз в секунду каждый замер
+//попадал бы в одну и ту же фазу мерцания — оно не усреднялось бы, а медленно «плыло»
+//вместе с частотой сети. При 17 мс за 10 замеров фаза обходит весь период мерцания
+#define LIGHT_POLL_MS				17
+#define RTC_NO_LINK_MS			2000	//DS3231 не отвечает дольше — цифры часто мигают, мс
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -142,10 +154,12 @@ void Alarm_Play(uint8_t i, uint8_t melody);
 void Show_Year(void);
 void Buttons_Check(void);
 void Buttons_Reset(void);
+bool Buttons_Step_Pending(void);
 int8_t Get_Click_Diff(uint8_t diff_slow, uint8_t diff_fast, uint8_t diff_turbo);
 
 void Set_LEDs(void);
 void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave);
+void Play_Music_Ramp(uint8_t play_number, uint8_t play_volume, uint8_t play_octave);
 
 uint8_t Get_Octave(uint8_t melody_number);
 void Set_Octave(uint8_t melody_number, uint8_t melody_octave);
@@ -280,8 +294,17 @@ typedef struct {
 	uint32_t buttoncounter;	//Счетчик для кнопки
 	
 	uint32_t click_counter;	//Счетчик для вычисления скорости кликов
-	uint8_t click_speed;		//Скорость кликов	
-	
+	uint8_t click_speed;		//Скорость кликов
+
+	//Автоповтор при удержании (в режиме настройки). Всё пишет прерывание (Buttons_Check),
+	//основной цикл только забирает накопленные шаги — см. Get_Click_Diff()
+	uint8_t repeat_pending;		//Шаги, которые основной цикл ещё не забрал
+	uint8_t repeat_count;			//Сколько шагов уже было за это удержание (0 — автоповтора нет)
+	uint8_t repeat_interval;	//Текущая пауза между шагами, мс
+	uint8_t repeat_timer;			//мс до следующего шага
+
+	uint8_t release_counter;	//Сколько мс подряд кнопка отпущена (подтверждение отпускания, RELEASE_DEBOUNCE)
+
 } Button_TypeDef;
 
 typedef struct {
@@ -315,8 +338,6 @@ volatile DS3231_Struct_TypeDef DS3231;  //There are saving all DS3231 data
 
 //================================================ 	OTHERS	 ================================================//
 volatile Display_TypeDef D;		//struct of Nixie Display
-uint8_t test = 0;
-float test2;
 uint32_t dlit;
 uint8_t DS3231_A_I[2];	//прерывания будильников для проверки
 //HAL_StatusTypeDef I2C_FLAG_TEST;
@@ -475,46 +496,64 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+	uint32_t rtc_poll_tick = HAL_GetTick();	//Когда последний раз опрашивали DS3231
+	uint32_t light_tick = rtc_poll_tick;			//Когда последний раз обновляли яркость и подсветку
+	bool rtc_ok = true;											//Последний опрос DS3231 удался
 	while (1)
   {
 		Watchdog_Refresh();	//Основной цикл жив — сторож не перезагружает часы
+		uint32_t now = HAL_GetTick();
 
-//================================================		GET DS3231 DATA		================================================//	
-		DS3231_Get_Data();
+//================================================		GET DS3231 DATA		================================================//
+		//Раз в DS3231_POLL_MS. Если DS3231 не ответил — раз в секунду: каждая неудачная
+		//попытка стоит времени, и меню с кнопками иначе начали бы тормозить
+		if (now - rtc_poll_tick >= (rtc_ok ? DS3231_POLL_MS : DS3231_RETRY_MS)) {
+			rtc_poll_tick = now;
+			rtc_ok = DS3231_Get_Data();
+
+			//Проверки ниже — только по свежим данным
+			if (rtc_ok) {
 //================================================      ПРОВЕРКА БИТА ТЫСЯЧЕЛЕТИЯ      ================================================//
-		//If centuary bit is set in month register
-		if(DS3231._month & DS3231_FLAG_CENTURY) {
-			//reset centuary flag
-			DS3231_Write_Byte(DS3231_MONTH, DS3231.month & ~DS3231_FLAG_CENTURY);
-			S.centuary = (S.centuary+1 > 99 ? 20 : S.centuary+1); //Годы 2000..9999 (четыре лампы), после 9999 — снова 2000
-			FLASH_WriteSettings();        //Write centuary to FLASH
-			HAL_Delay(5);
-		}
+				//If centuary bit is set in month register
+				if(DS3231._month & DS3231_FLAG_CENTURY) {
+					//reset centuary flag
+					DS3231_Write_Byte(DS3231_MONTH, DS3231.month & ~DS3231_FLAG_CENTURY);
+					S.centuary = (S.centuary+1 > 99 ? 20 : S.centuary+1); //Годы 2000..9999 (четыре лампы), после 9999 — снова 2000
+					FLASH_WriteSettings();        //Write centuary to FLASH
+					HAL_Delay(5);
+				}
 //================================================      29 ФЕВРАЛЯ В НЕВИСОКОСНЫЙ ГОД      ================================================//
-		//DS3231 хранит только две цифры года и считает високосным каждый год, кратный 4,
-		//включая «00». Поэтому в 2100, 2200, 2300, 2500... годах после 28 февраля он покажет
-		//несуществующее 29-е, и дальше часы отставали бы на день. Переводим на 1 марта.
-		//(Если часы были выключены весь этот день, DS3231 на батарейке пройдёт его сам,
-		//и дату придётся поправить вручную.)
-		if (DS3231.month == 0x02 && DS3231.date == 0x29 && !Is_Leap_Year(Current_Year())) {
-			DS3231_Write_Date(0x01, 0x03);
-			DS3231_Get_Data();		//Сразу показываем исправленную дату
+				//DS3231 хранит только две цифры года и считает високосным каждый год, кратный 4,
+				//включая «00». Поэтому в 2100, 2200, 2300, 2500... годах после 28 февраля он покажет
+				//несуществующее 29-е, и дальше часы отставали бы на день. Переводим на 1 марта.
+				//(Если часы были выключены весь этот день, DS3231 на батарейке пройдёт его сам,
+				//и дату придётся поправить вручную.)
+				if (DS3231.month == 0x02 && DS3231.date == 0x29 && !Is_Leap_Year(Current_Year())) {
+					DS3231_Write_Date(0x01, 0x03);
+					DS3231_Get_Data();		//Сразу показываем исправленную дату
+				}
+			}
 		}
-		
-//================================================		OVERHEAT TEST		================================================//	
+
+//================================================		OVERHEAT TEST		================================================//
 		//Temp_Test();
 //================================================		GET ADC		================================================//
-		//Получаем значение освещенности
-    adc_value = (uint16_t)HAL_ADC_GetValue(&hadc1);
-		//Производим фильтрацию значения освещенности
-		adc_value = ADC_filter(adc_value);
-		
-		//Яркость ламп и подсветки по освещенности
-		Light_Update();
+		//Раз в LIGHT_POLL_MS — примерно как раньше на каждом круге цикла: с таким шагом фильтр
+		//АЦП усредняет освещённость меньше чем за секунду, и яркость меняется так же плавно
+		if (now - light_tick >= LIGHT_POLL_MS) {
+			light_tick = now;
+			//Получаем значение освещенности
+			adc_value = (uint16_t)HAL_ADC_GetValue(&hadc1);
+			//Производим фильтрацию значения освещенности
+			adc_value = ADC_filter(adc_value);
 
-		//Обновляем подсветку
-		Set_LEDs();
-				
+			//Яркость ламп и подсветки по освещенности
+			Light_Update();
+
+			//Обновляем подсветку
+			Set_LEDs();
+		}
+
 		//Проверяем будильники
 		Check_Alarms();
 		
@@ -847,7 +886,7 @@ int main(void)
 					//сохраняем номер мелодии в переменную
 					int8_t a_melody = D.Lamp[3].Num*10 + D.Lamp[4].Num;
 					
-					if (A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS || A.Button[R_BUTTON].state == LONG_PRESS || A.Button[L_BUTTON].state == LONG_PRESS){
+					if (Buttons_Step_Pending()){		//Короткое нажатие или шаг автоповтора при удержании
 						//Прерываем текущее воспроизведение и устанавливаем коротку паузу
 						Play_Music(PLAY_PAUSE, 1, 0, 0);
 						//Определяем направление изменения + или -
@@ -907,7 +946,7 @@ int main(void)
 					//сохраняем номер мелодии в переменную
 					int8_t a_volume = D.Lamp[4].Num;
 
-					if (A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS || A.Button[R_BUTTON].state == LONG_PRESS || A.Button[L_BUTTON].state == LONG_PRESS){
+					if (Buttons_Step_Pending()){		//Короткое нажатие или шаг автоповтора при удержании
 						//Определяем направление изменения + или -
 						//diff = Get_Click_Diff(1, 1, 1);
 						int8_t a_v = a_volume + Get_Click_Diff(1, 1, 1);
@@ -1063,7 +1102,7 @@ int main(void)
 					//сохраняем номер мелодии в переменную
 					int8_t timer_melody = D.Lamp[3].Num*10 + D.Lamp[4].Num;
 					
-					if (A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS || A.Button[R_BUTTON].state == LONG_PRESS || A.Button[L_BUTTON].state == LONG_PRESS){
+					if (Buttons_Step_Pending()){		//Короткое нажатие или шаг автоповтора при удержании
 						//Прерываем текущее воспроизведение и устанавливаем коротку паузу
 						Play_Music(PLAY_PAUSE, 1, 0, 0);
 						//Определяем направление изменения + или -
@@ -2276,12 +2315,33 @@ void TIM4_IRQHandler(void){
 //они не прерывают друг друга, поэтому для основного цикла это по-прежнему «сторона
 //прерывания» (владение полями — см. Display_TypeDef в main.h).
 
+//Беда с часами реального времени, о которой говорят мигающие цифры (см. Display_Effects_1ms)
+enum { RTC_OK, RTC_TIME_LOST, RTC_NO_LINK };
+static uint8_t RTC_Alert(void){
+	//DS3231 давно не отвечает: время на лампах застыло
+	if (HAL_GetTick() - DS3231_last_ok > RTC_NO_LINK_MS) return RTC_NO_LINK;
+	//Генератор DS3231 останавливался (села батарейка, пропадало питание): время неверное.
+	//Флаг держится, пока время не выставят заново (DS3231_Clear_OSF)
+	if (DS3231.control_status & DS3231_FLAG_OSF) return RTC_TIME_LOST;
+	return RTC_OK;
+}
+
 //Яркость ламп, эффект шума и мигание курсора в настройках
 static void Display_Effects_1ms(void){
 	//Обычная яркость ламп; шум и мигание курсора ниже меняют её поверх
 	Lamps_BRG_Normal();
 
-	if (D.state == BROWSING) {
+	uint8_t rtc_alert = (D.state == BROWSING && D.menu == TIME) ? RTC_Alert() : RTC_OK;
+
+	if (rtc_alert != RTC_OK) {
+		//Цифры времени мигают: раз в секунду — время сбилось, его надо выставить заново;
+		//четыре раза в секунду — нет связи с DS3231. Мигание идёт от своего счётчика, а не
+		//от секунд DS3231: при остановленном генераторе оно всё равно должно работать
+		Effect_Noise_Off();
+		uint32_t ms = (D.counter_1s / takts4mc) % 1000;
+		bool dark = (rtc_alert == RTC_NO_LINK) ? (ms % 250 < 125) : (ms < 500);
+		if (dark) for (uint8_t i = 1; i < LAMPS_NUMBER; i++) nz_blank(i);
+	} else if (D.state == BROWSING) {
 		//Применяем эффект шума, если нужно
 		if(Alarm[0].state < 3 && Alarm[1].state < 3 && D.menu == TIME && hsv_v_increase > 0.9f) Effect_Noise();
 		else Effect_Noise_Off();
@@ -2937,8 +2997,39 @@ void Show_Menu(int8_t dir){
 }
 
 
+//Автоповтор при удержании кнопки i (j — другая кнопка). Вызывается раз в 1 мс, пока кнопка
+//нажата после антидребезга. Возвращает true, если удержание стало автоповтором: тогда счётчик
+//длительного нажатия не растёт, и длительное нажатие не наступает.
+//Автоповтор — только в режиме настройки (в просмотре длительное нажатие включает будильники)
+//и только пока вторая кнопка отпущена: обе кнопки вместе — это сохранение или выход
+static bool Button_Repeat_Tick(uint8_t i, uint8_t j){
+	volatile Button_TypeDef *b = &A.Button[i];
+	bool other_pressed = HAL_GPIO_ReadPin(GPIOA, (j==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_RESET;
+
+	if (b->repeat_count == 0) {
+		if (D.state != SETTINGS || other_pressed || b->buttoncounter < REPEAT_DELAY) return false;
+		//Первый шаг
+		b->repeat_count = 1;
+		b->repeat_pending++;
+		b->repeat_interval = REPEAT_FIRST;
+		b->repeat_timer = REPEAT_FIRST;
+		return true;
+	}
+
+	//Вторую кнопку нажали посреди автоповтора — шаги приостанавливаются
+	if (other_pressed) return true;
+
+	if (--b->repeat_timer == 0) {
+		if (b->repeat_pending < 255) b->repeat_pending++;
+		if (b->repeat_count < 255) b->repeat_count++;
+		b->repeat_interval = (b->repeat_interval > REPEAT_MIN + REPEAT_ACCEL) ? b->repeat_interval - REPEAT_ACCEL : REPEAT_MIN;
+		b->repeat_timer = b->repeat_interval;
+	}
+	return true;
+}
+
 void Buttons_Check(void) {
-	
+
 	//Начинаем опрос кнопок только после выхода подсветки на режим
 	if(hsv_v_increase > 0.3f){
 		
@@ -2970,39 +3061,56 @@ void Buttons_Check(void) {
 				if (A.Button[i].buttoncounter < RATTLING) {
 					if (HAL_GPIO_ReadPin(GPIOA, (i==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_RESET){
 						A.Button[i].buttoncounter++; //увеличить значение счетчика
+						A.Button[i].release_counter = 0;		//Новое нажатие: отпускание отсчитывается заново
 					} else {
 						//это всего лишь дребезг
 						A.Button[i].state = NO_PRESS;
 						//сбрасываем значение счетчика
 						A.Button[i].buttoncounter = 0;
+						//Кнопка отпущена: следующее удержание начнёт автоповтор заново, с паузой
+						A.Button[i].repeat_count = 0;
 					}
 					//Проверяем короткое нажатие
 				} else if ((A.Button[i].buttoncounter >= RATTLING) && (A.Button[i].buttoncounter < LONG_PRESS_DELAY)) {
 					if (HAL_GPIO_ReadPin(GPIOA, (i==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_RESET) {
-						A.Button[i].buttoncounter++; //увеличить значение счетчика
+						A.Button[i].release_counter = 0;
+						//Пока идёт автоповтор, счётчик стоит
+						if (!Button_Repeat_Tick(i, j)) A.Button[i].buttoncounter++; //увеличить значение счетчика
 					//Если кнопку отпустили возможно несколько вариантов:
 					} else {
-						//Если другая кнопка отпущена
-						if (HAL_GPIO_ReadPin(GPIOA, (j==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_SET){
-							//Если другая кнопка до этого тоже была нажата - устанавливаем флаг короткого двойного нажатия
-							if (A.Button[j].buttoncounter > 0 && A.Button[j].buttoncounter < LONG_PRESS_DELAY) {
-								A.both_press = SHORT_PRESS;
-								A.Button[i].buttoncounter = RATTLING;
-								A.Button[j].buttoncounter = RATTLING;
+						//Отпускание засчитывается, когда кнопка отпущена RELEASE_DEBOUNCE мс подряд:
+						//до этого это может быть отскок контакта посреди нажатия
+						if (A.Button[i].release_counter < RELEASE_DEBOUNCE) A.Button[i].release_counter++;
+						if (A.Button[i].release_counter >= RELEASE_DEBOUNCE) {
+							//Отпустили после автоповтора: шаги уже сделаны, короткого нажатия нет.
+							//А если автоповтор идёт у другой кнопки, это нажатие — случайное касание:
+							//иначе после её отпускания сработало бы двойное нажатие (сохранение и выход)
+							if (A.Button[i].repeat_count || A.Button[j].repeat_count) {
+								A.Button[i].repeat_count = 0;
 								A.Button[i].state = NO_PRESS;
-								A.Button[j].state = NO_PRESS;
-							//Если другая кнопка до этого не была нажата - устанавливаем флаг короткого нажатия кнопки
-							} else {
-								//Сбросили счетчик скорости кликов
-								A.Button[i].click_speed = STOP;
-								//регистрация короткого нажатия
-								A.Button[i].state = SHORT_PRESS;
-								//сбрасываем значение счетчика
 								A.Button[i].buttoncounter = 0;
+							//Если другая кнопка отпущена
+							} else if (HAL_GPIO_ReadPin(GPIOA, (j==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_SET){
+								//Если другая кнопка до этого тоже была нажата - устанавливаем флаг короткого двойного нажатия
+								if (A.Button[j].buttoncounter > 0 && A.Button[j].buttoncounter < LONG_PRESS_DELAY) {
+									A.both_press = SHORT_PRESS;
+									A.Button[i].buttoncounter = RATTLING;
+									A.Button[j].buttoncounter = RATTLING;
+									A.Button[i].state = NO_PRESS;
+									A.Button[j].state = NO_PRESS;
+								//Если другая кнопка до этого не была нажата - устанавливаем флаг короткого нажатия кнопки
+								} else {
+									//Сбросили счетчик скорости кликов
+									A.Button[i].click_speed = STOP;
+									//регистрация короткого нажатия
+									A.Button[i].state = SHORT_PRESS;
+									//сбрасываем значение счетчика
+									A.Button[i].buttoncounter = 0;
+								}
 							}
+							//запускаем обратный отсчет для нахождения в меню
+							A.any_action_counter = TIME_SETS;
 						}
-						//запускаем обратный отсчет для нахождения в меню
-						A.any_action_counter = TIME_SETS;
 					}
 				}	else {
 					//Сбросили счетчик скорости кликов
@@ -3050,7 +3158,16 @@ void Buttons_Reset(void) {
 	A.Button[0].state = NO_PRESS;
 	A.Button[1].state = NO_PRESS;
 	A.both_press = NO_PRESS;
+	//Шаги автоповтора, не забранные до сброса, к следующему действию не относятся
+	A.Button[0].repeat_pending = 0;
+	A.Button[1].repeat_pending = 0;
 	__set_PRIMASK(primask);
+}
+
+//Есть ли шаг для настройки: короткое нажатие или шаг автоповтора при удержании
+bool Buttons_Step_Pending(void){
+	return A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS ||
+	       A.Button[R_BUTTON].repeat_pending != 0 || A.Button[L_BUTTON].repeat_pending != 0;
 }
 
 //Функция возвращает дифференциальное значение в зависимости от скорости кликов
@@ -3075,12 +3192,24 @@ int8_t Get_Click_Diff(uint8_t diff_slow, uint8_t diff_fast, uint8_t diff_turbo){
 		else if (A.Button[L_BUTTON].click_speed == TURBO) diff *= diff_turbo;
 	}
 	
-	//Если удерживаем кнопку - возвращаем значение непрерывно
+	//Удержание кнопки: шаги автоповтора отсчитывает Buttons_Check() по времени (первый через
+	//REPEAT_DELAY, дальше всё чаще). Раньше значение менялось на каждом круге основного цикла,
+	//и скорость зависела от длительности круга. Шаг растёт с длительностью удержания: сначала
+	//diff_slow, затем в diff_fast и в diff_turbo раз крупнее — как при быстрых кликах
 	if (diff == 0) {
-		int8_t divider = (D.menu == TIMER ? 3 : (D.menu == SETS5 ? 2 : 6));
-		
-		diff = ((A.Button[L_BUTTON].state == LONG_PRESS && HAL_GPIO_ReadPin(GPIOA, Button_1_Pin) == GPIO_PIN_RESET) ? (-diff_fast*2/divider != 0 ? -diff_fast*2/divider : -1) :	\
-						((A.Button[R_BUTTON].state == LONG_PRESS && HAL_GPIO_ReadPin(GPIOA, Button_2_Pin) == GPIO_PIN_RESET) ? (diff_fast*2/divider != 0 ? diff_fast*2/divider : 1) : 0));
+		for (uint8_t i = 0; i < 2; i++) {
+			uint32_t primask = __get_PRIMASK();
+			__disable_irq();
+			uint8_t pending = A.Button[i].repeat_pending;
+			uint8_t count = A.Button[i].repeat_count;
+			A.Button[i].repeat_pending = 0;
+			__set_PRIMASK(primask);
+			if (pending == 0) continue;
+			//Если шагов накопилось несколько (круг цикла затянулся, например на записи во флеш),
+			//делаем один: значение не прыгает
+			int8_t step = diff_slow * (count > REPEAT_TURBO_AFTER ? diff_turbo : (count > REPEAT_FAST_AFTER ? diff_fast : 1));
+			diff = (i == R_BUTTON) ? step : -step;
+		}
 	}
 	//ОСтаемся в меню настройки 
 	if (diff != 0) A.any_action_counter = TIME_SETS;
@@ -3095,23 +3224,34 @@ int8_t Get_Click_Diff(uint8_t diff_slow, uint8_t diff_fast, uint8_t diff_turbo){
 	return diff;
 }
 
+//Номер мелодии будильника i. В режиме «новая мелодия каждый день» (S.Alarm[i].melody == 0)
+//он хранится в регистре даты будильника DS3231, который основной цикл уже прочитал.
+//Раньше здесь на каждом круге вызывался DS3231_Get_Melody() со своим чтением DS3231 —
+//два лишних чтения за круг. Неверный номер исправляют при запуске (Check_All_Data) и
+//после звонка (DS3231_Set_Melody), здесь вместо него просто играет первая мелодия
+static uint8_t Alarm_Melody(uint8_t i){
+	if (S.Alarm[i].melody != 0) return S.Alarm[i].melody;
+	uint8_t melody = DS3231.A[i].date;
+	return (melody == 0 || melody > SONG_LAST) ? 1 : melody;
+}
+
 void Check_Alarms(void){
 	//БУДИЛЬНИК 0 ИМЕЕТ БОЛЕЕ ВЫСОКИЙ ПРИОРИТЕТ и обрабатывается первым
 	static uint32_t repeats_counter[2];
-	
+
 	//Проверяем оба будильника
 	for(uint8_t i = 0; i < 2; i++){
 
 		//Получаем номер мелодии
-		uint8_t melody = (S.Alarm[i].melody==0 ? DS3231_Get_Melody(i) : S.Alarm[i].melody);
-			
+		uint8_t melody = Alarm_Melody(i);
+
 		//если будильник разрешен и принят в обработку
 		if (DS3231_A_I[i] == 1 && (DS3231.control_status & (i==0 ? DS3231_FLAG_A1F : DS3231_FLAG_A2F)) && (DS3231.control & (i==0 ? DS3231_FLAG_A1IE : DS3231_FLAG_A2IE))) {
-			
-			//повторная проверка
-			DS3231_Get_Data();
-		
-			if (DS3231_A_I[i] == 1 && (DS3231.control_status & (i==0 ? DS3231_FLAG_A1F : DS3231_FLAG_A2F)) && (DS3231.control & (i==0 ? DS3231_FLAG_A1IE : DS3231_FLAG_A2IE))) {
+
+			//повторная проверка — только по свежим данным: если DS3231 не ответил, флаг
+			//в памяти мог остаться от прошлого чтения
+			if (DS3231_Get_Data() &&
+			    DS3231_A_I[i] == 1 && (DS3231.control_status & (i==0 ? DS3231_FLAG_A1F : DS3231_FLAG_A2F)) && (DS3231.control & (i==0 ? DS3231_FLAG_A1IE : DS3231_FLAG_A2IE))) {
 				DS3231_Write_Byte(DS3231_CONTROL_STAT, DS3231.control_status & (i==0 ? (~DS3231_FLAG_A1F) : (~DS3231_FLAG_A2F)));        //сбросить прерывание будильника
 				
 				//Проверяем, как настроен будильник, раз в минуту (A1M2 и A1M3 и A1M4 единицы) или нет
@@ -3281,8 +3421,8 @@ void Check_Alarms(void){
 			} else {
 				//Получаем номер мелодии
 				uint8_t melody_timer = (S.Timer.melody == 0 ? Timer.melody_00 : S.Timer.melody);
-				//Воспроизводим мелодию
-				Play_Music(PLAY_MELODY, melody_timer, 13, Get_Octave(melody_timer));
+				//Воспроизводим мелодию (повтор — сразу на полной громкости, без нарастания)
+				Play_Music(PLAY_MELODY, melody_timer, VOLUME_MAX, Get_Octave(melody_timer));
 			}
 			//Уменьшаем счетчик повторов мелодии
 			Timer.melody_counter--;
@@ -3319,7 +3459,8 @@ void Alarm_Play (uint8_t i, uint8_t melody){
 		D.state = BROWSING;
 		//Состояние будильника - мелодия
 		Alarm[i].state = 3;
-		Play_Music(PLAY_MELODY, melody, S.Alarm[i].volume, Get_Octave(melody));
+		//Начало звонка: тихо, за 5 с — до громкости будильника
+		Play_Music_Ramp(melody, S.Alarm[i].volume, Get_Octave(melody));
 	} else {
 		//Состояние будильника - ожидание своей очереди
 		Alarm[i].state = 2;
@@ -3542,9 +3683,9 @@ void Show_TIMER(void){
 			//Получаем истинное количество повторов мелодии вместе с паузой, умножая количество повторов на 2, т.к. нужны еще и паузы
 			Timer.melody_counter = (timer_repeats > 0 ? (timer_repeats-1) : 0)*2;
 			
-			//Воспроизводим мелодию
-			Play_Music(PLAY_MELODY, melody_timer, 13, Get_Octave(melody_timer));
-			
+			//Воспроизводим мелодию: тихо, за 5 с — до полной громкости
+			Play_Music_Ramp(melody_timer, VOLUME_MAX, Get_Octave(melody_timer));
+
 			D.state = SETTINGS;
 		}
 	}
@@ -3599,7 +3740,7 @@ void Set_Default(void){
 		S.centuary = BCD_to_Dec(date >> 24);	//Век: DS3231 хранит только две цифры года
 		S.time_format = 0;						//24 format by default
 		S.effect_dots = 1;//////1						//DotState are flashing 1Hz
-		S.volume_menu = 2;    				//По умолчанию громкость меню 3
+		S.volume_menu = 4;    				//Громкость меню: 4 по логарифмической шкале — как прежние 2 по линейной
 		S.noise = 0;		   						//По умолчанию шум отключен
 		S.rainbow_period = 4;					//Average rainbow period (0 - static color)
 		S.effect_change = E_OVERLAY;		//Effect by default
@@ -3679,7 +3820,7 @@ bool Check_Settings(void){
 		mistake_flag = 1;
 	}
 	if(S.volume_menu > 9) {
-		S.volume_menu = 2;
+		S.volume_menu = 4;
 		mistake_flag = 1;
 	}
 	if(S.leds_hue > 360) {
@@ -3940,6 +4081,8 @@ void Set_Time(void){
 		else
 			DS3231_Write_Byte(DS3231_HOURS,((D.Lamp[1].Num<<4 | D.Lamp[2].Num | DS3231_FLAG_1224) & ~DS3231_FLAG_AMPM) | (DS3231._hours & DS3231_FLAG_AMPM));
 	}
+	//Время выставлено — если оно сбивалось (флаг OSF), мигание прекращается
+	DS3231_Clear_OSF();
 }
 
 void Set_Date(void){
@@ -4011,7 +4154,9 @@ void Set_LEDs(void){
 	ws2812_update();
 }
 
-void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave){
+//Громкость play_volume — 0..9 (0 — тишина), шкала логарифмическая (см. VOLUME_LEVELS в rtttl.h).
+//ramp — начать тихо и за VOLUME_RAMP_MS выйти на громкость (будильник, таймер)
+static void Play_Music_Ex(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave, bool ramp){
 	rtttl_stop();
 	//Номер за пределами таблицы прочитал бы память за её концом (так мелодия 99
 	//играла щелчок SONG_TAP). Неверный номер мелодии заменяем первой, как в
@@ -4022,7 +4167,17 @@ void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uin
 	if (play_type == PLAY_SYSTEM) dlit = rtttl_load(song_sys[play_number], play_octave);
 	else if (play_type == PLAY_MELODY) dlit = rtttl_load(song[play_number], play_octave);
 	else if (play_type == PLAY_PAUSE) dlit = rtttl_load(pause_sys[play_number], play_octave);
-	rtttl_play_simple(play_type, play_volume*3/2);
+	rtttl_play_simple(play_type, play_volume, ramp);
+}
+
+void Play_Music(uint8_t play_type, uint8_t play_number, uint8_t play_volume, uint8_t play_octave){
+	Play_Music_Ex(play_type, play_number, play_volume, play_octave, false);
+}
+
+//Начало звонка будильника или таймера: мелодия начинается тихо и за VOLUME_RAMP_MS (5 с)
+//выходит на заданную громкость. Повторы мелодии в том же звонке идут сразу на ней
+void Play_Music_Ramp(uint8_t play_number, uint8_t play_volume, uint8_t play_octave){
+	Play_Music_Ex(PLAY_MELODY, play_number, play_volume, play_octave, true);
 }
 
 //Октавы хранятся по 2 бита на мелодию в S.oct[]. Сдвиги беззнаковые (1u): для 16-й мелодии
@@ -4091,41 +4246,93 @@ void Set_Default_Octave(void){
 //Вынесено из основного цикла, чтобы посчитать яркость ещё при запуске, до включения ламп.
 //Ограничение значения делается на копии: сам adc_value остаётся как есть, по нему
 //калибруют датчик кнопками при включении (Check_All_Data).
+//
+//Освещённость переводится в шкалу 0..1 по логарифму: глаз оценивает свет по отношению,
+//а не по разности, и в полутьме важны десятки единиц АЦП, а на свету — сотни. Раньше шкала
+//была линейной, и почти весь диапазон яркости приходился на светлую комнату.
+//
+//Гистерезис: освещённость меняется, только когда сдвинулась больше чем на LIGHT_HYST шкалы.
+//Раньше на границе двух уровней шум датчика заставлял лампы и подсветку подрагивать.
+//
+//Между минимумом и максимумом из настроек яркость идёт равномерно на глаз (гамма 2):
+//интерполируется корень из яркости, а результат возводится в квадрат. Края (минимум и
+//максимум) остаются прежними, но в темноте шаги мельче. Яркость подсветки к тому же плавно
+//догоняет новое значение, без скачков.
+#define LIGHT_HYST		0.03f		//Порог гистерезиса, доля шкалы освещённости
+#define LEDS_SMOOTH		0.15f		//Доля пути к новой яркости подсветки за вызов (LIGHT_POLL_MS): ~0,3 с
+
+//Логарифм и корень — свои, без libm: logf из libm сообщает об ошибках через errno, а errno
+//тянет за собой структуры stdio newlib — около 400 байт ОЗУ ради двух вычислений.
+//log2(x) для x >= 1: целая часть — номер старшего бита (инструкция CLZ), дробная —
+//log2(1 + m) ≈ m + 0,3466 m (1 - m) на отрезке [0, 1). Погрешность меньше 0,01
+static float log2_approx(uint32_t x){
+	uint32_t e = 31 - __CLZ(x);
+	float m = (float)x / (float)(1UL << e) - 1.0f;
+	return (float)e + m + 0.3466f * m * (1.0f - m);
+}
+
+//Квадратный корень методом Ньютона. Начальное приближение не меньше корня, поэтому
+//итерации сходятся монотонно; 12 итераций хватает для x от 0,001 до 30 (здесь только края
+//диапазонов яркости)
+static float sqrt_approx(float x){
+	if (!(x > 0.0f)) return 0.0f;
+	float g = (x > 1.0f) ? x : 1.0f;
+	for (uint8_t i = 0; i < 12; i++) g = 0.5f * (g + x / g);
+	return g;
+}
+
 void Light_Update(void){
-	uint32_t adc = adc_value;
-	//uint8_t koef = 1;
-	//uint16_t h = (uint16_t)D.h_all;
-	//uint32_t adc_diff = (h>230 ? (h<330 ? (h-230)*koef : 100*koef) : (h<40 ? 100*koef : (h<140 ? (140-h)*koef : koef)));
-	//adc_value = adc_value - (uint32_t)(adc_value * D.v_all*hsv_v_increase*test2*(D.h_all>240 ? (D.h_all<300 ? (D.h_all-240)*koef : 60*koef) : (D.h_all<60 ? D.h_all*koef : 1)));
-	uint32_t adc_min = S.ADC_min+S.leds_min;// + adc_diff;
-	uint32_t adc_max = S.ADC_max+S.leds_max*2;// + adc_diff;
-	
-	//adc_value = adc_value - adc_diff;
-	if (adc > adc_max) adc = adc_max;
-	if (adc < adc_min) adc = adc_min;
-	
-	light = S.ADC_min < S.ADC_max ? (((float)(adc - adc_min))/(adc_max - adc_min)) : 0.0f;	//0.0f: иначе всё выражение считалось в double
-	
-	//Изменить яркость в соответствии с освещенностью
-	
-	//Во float (раньше 0.99/(...) считалось в double): для всех настроек 0..9 результат тот же
+	static float light_held = -1.0f;	//Освещённость с гистерезисом; меньше нуля — ещё не считалась
+	static float leds_level = -1.0f;	//Яркость подсветки по освещённости, плавно догоняет цель
+
+	//Освещённость по логарифмической шкале
+	uint32_t adc_lo = S.ADC_min ? S.ADC_min : 1;
+	uint32_t adc_hi = S.ADC_max;
+	float l = 0.0f;
+	if (adc_hi > adc_lo) {
+		uint32_t adc = adc_value;
+		if (adc > adc_hi) adc = adc_hi;
+		if (adc < adc_lo) adc = adc_lo;
+		float log_lo = log2_approx(adc_lo);
+		l = (log2_approx(adc) - log_lo) / (log2_approx(adc_hi) - log_lo);
+		if (adc >= adc_hi) l = 1.0f;
+		if (adc <= adc_lo) l = 0.0f;
+	}
+	//Гистерезис. Края шкалы (0 и 1) достигаются всегда, иначе в темноте или на ярком
+	//свету яркость могла бы застрять в шаге от минимума или максимума
+	if (light_held < 0.0f || l > light_held + LIGHT_HYST || l < light_held - LIGHT_HYST ||
+	    ((l == 0.0f || l == 1.0f) && l != light_held))
+		light_held = l;
+	light = light_held;
+
+	//Подсветка. Минимум и максимум — как раньше: 0.99 / (10 - настройка)
 	D.LEDS_max = S.leds_max == 0 ? 0.0f : 0.99f/(10-S.leds_max);
 	D.LEDS_min = S.leds_min == 0 ? 0.0f : 0.99f/(10-S.leds_min);
-	test2 = ((D.LEDS_max - D.LEDS_min)*light) + D.LEDS_min;
+	float q_min = sqrt_approx(D.LEDS_min), q_max = sqrt_approx(D.LEDS_max);
+	float q = q_min + (q_max - q_min) * light;
+	float leds_target = q * q;
+	if (leds_level < 0.0f) leds_level = leds_target;
+	else leds_level += (leds_target - leds_level) * LEDS_SMOOTH;
+
+	//Плавное включение подсветки после старта (hsv_v_increase растёт до hsv_value_max за 2,7 с) —
+	//тоже равномерно на глаз: по квадрату, к той же конечной яркости, что и раньше.
 	//v_noise — приглушение подсветки эффектом шума (его задаёт прерывание, 1 — без шума).
 	//Раньше шум писал прямо в D.v_all, и эта строка тут же затирала его значение.
-	D.v_all = hsv_v_increase*test2*D.v_noise;
-	
-	
-	//В целых числах (раньше (BRG_MAX-BRG_MIN)*(x/10.0 + 0.1) в double): для 0..9 результат тот же
+	float ramp = hsv_v_increase / hsv_value_max;
+	if (ramp > 1.0f) ramp = 1.0f;
+	D.v_all = hsv_value_max * ramp * ramp * leds_level * D.v_noise;
+
+	//Лампы. Минимум и максимум в целых числах (раньше (BRG_MAX-BRG_MIN)*(x/10.0 + 0.1) в double):
+	//для настроек 0..9 результат тот же
 	BRG_max = (BRG_MAX - BRG_MIN)*(S.brg_max + 1)/10 + BRG_MIN;
 	BRG_min = (BRG_MAX - BRG_MIN)*(S.brg_min + 1)/10 + BRG_MIN;
-	test = (uint8_t)((BRG_max - BRG_min)*light) + BRG_min;
+	float p_min = sqrt_approx(BRG_min), p_max = sqrt_approx(BRG_max);
+	float p = p_min + (p_max - p_min) * light;
 
 	//Общая яркость ламп. Сами лампы по ней выставляет прерывание (Lamps_BRG_Normal) —
-	//раньше здесь стоял Chg_BRG_All(test), который каждый круг сбивал мигание курсора
+	//раньше здесь стоял Chg_BRG_All(), который каждый круг сбивал мигание курсора
 	//в настройках и яркость эффекта шума, выставленные прерыванием.
-	D.brg_all = test;
+	D.brg_all = (uint8_t)(p * p + 0.5f);
 }
 
 //Освещённость при старте: 16 замеров подряд (АЦП работает непрерывно, ~42 мкс на замер,
@@ -4191,13 +4398,30 @@ void FLASH_WriteSettings(void) {
 	erase.TypeErase = FLASH_TYPEERASE_PAGES;
 	erase.PageAddress = MY_FLASH_PAGE_ADDR;
 	erase.NbPages = 1;	//Настройки занимают одну страницу (1 КБ). Вторая, 0x08010000, лежит уже за 64 КБ флеша
+
+	//Пока страница стирается (20–40 мс), процессор не может читать флеш и прерывание TIM4
+	//стоит. Лампа, горевшая в этот момент, светила бы всё это время постоянным током —
+	//яркая вспышка одной цифры. Поэтому на время записи индикация останавливается и гаснет
+	//целиком: короткое затемнение всех ламп заметно гораздо меньше.
+	//Состояние прерывания восстанавливаем как было: при запуске (Set_Default) индикация
+	//ещё не включена
+	uint32_t tim4_enabled = NVIC->ISER[(uint32_t)TIM4_IRQn >> 5] & (1UL << ((uint32_t)TIM4_IRQn & 0x1FUL));
+	NVIC_DisableIRQ(TIM4_IRQn);
+	__DSB();
+	__ISB();
+	GPIOA->BRR = Control_anode_1_Pin | Control_anode_2_Pin | Control_anode_3_Pin
+	           | Control_anode_4_Pin | Control_anode_5_Pin | Control_anode_6_Pin;	//Аноды цифр и точки
+	HV509_Clear();		//Катоды
+
 	HAL_FLASH_Unlock();
 	HAL_FLASHEx_Erase(&erase,&error);
-		
-	for(index = 0; index < sizeof(S); index += 4)
-		HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,MY_FLASH_PAGE_ADDR+index,*((int*)((int)&S+index)));	
 
-	HAL_FLASH_Lock();	
+	for(index = 0; index < sizeof(S); index += 4)
+		HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,MY_FLASH_PAGE_ADDR+index,*((int*)((int)&S+index)));
+
+	HAL_FLASH_Lock();
+
+	if (tim4_enabled) NVIC_EnableIRQ(TIM4_IRQn);
 }
 /*
 static void MX_PVD_Init(void) {

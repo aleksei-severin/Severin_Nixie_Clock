@@ -54,9 +54,21 @@
 #define SINE_ATTACK_MS		4
 #define SINE_RELEASE_MS		8
 
+//Громкость 1..9 идёт ровными шагами по 2,75 дБ: от -22 дБ (1) до полной (9). Раньше размах
+//рос линейно (громкость * 3/2 из 13): шаг 1 → 2 был почти 10 дБ, а 7, 8 и 9 различались
+//примерно на 1 дБ и звучали одинаково. Таблица — в rtttl.c (volume_q16)
+#define VOLUME_LEVELS		9
+
+//Будильник и таймер начинают тихо: за VOLUME_RAMP_MS громкость равномерно (по децибелам)
+//растёт на VOLUME_RAMP_DB до заданной. Только для синтеза (SOUND_SINE 1)
+#define VOLUME_RAMP_MS		5000
+#define VOLUME_RAMP_DB		20
+
 void rtttl_init(void);		//Настроить TIM2 и DMA под выбранный плеер (один раз после MX_TIM2_Init)
 uint32_t rtttl_get_repeats(uint32_t play_time, uint32_t pause_time, uint32_t song_time_full);
-void rtttl_play_simple(uint8_t play_type, uint8_t v);
+//Запустить подготовленный rtttl_load() звук. v — громкость 0..9 (0 — тишина),
+//ramp — начать тихо и плавно выйти на громкость за VOLUME_RAMP_MS
+void rtttl_play_simple(uint8_t play_type, uint8_t v, bool ramp);
 void rtttl_stop(void);
 uint8_t rtttl_check(void);
 
