@@ -613,20 +613,27 @@ int main(void)
 				if(processed_flag) Buttons_Reset();
 			}
 
-			//Если в режиме таймера нажимаем кнопки - запускаем настройку таймера
-			if(A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == LONG_PRESS || A.Button[R_BUTTON].state == LONG_PRESS){
-				if(D.menu == TIMER) {
+			//Если таймер отсчитывает и нажимаем кнопки — меняем его время: короткое нажатие или шаг
+			//автоповтора при удержании. Новое время считает ветка настройки таймера и сразу
+			//возвращает отсчёт. Раньше удержание было длительным нажатием: оно не меняло время,
+			//а на каждом круге заново переводило таймер в настройку — время замирало, лампы мерцали
+			if(D.menu == TIMER) {
+				if (Buttons_Step_Pending()) {
 					Timer.melody_counter = TIMER_START;
 					if (rtttl_check() == PLAY_MELODY) Play_Music(PLAY_PAUSE, 1, 0, 0);
 					D.state = SETTINGS;
-					//Иначе ходим по параметрам
-				} else if(A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS) {
-					//Правая кнопка — шаг вперёд, интонация вверх; левая — назад, интонация вниз
-					Play_Music(PLAY_SYSTEM, A.Button[R_BUTTON].state == SHORT_PRESS ? SONG_NEXT_PARAM : SONG_PREV_PARAM, S.volume_menu, SYS_OCTAVE);
-					Effect_Request();
-					Show_Menu(A.Button[R_BUTTON].state == SHORT_PRESS ? 1 : -1);
+				//Длительное нажатие одной кнопки здесь значит только «выключить будильник» (выше).
+				//Если будильник успел замолчать, нажатие просто сбрасываем, иначе оно бы висело
+				} else if (A.Button[L_BUTTON].state == LONG_PRESS || A.Button[R_BUTTON].state == LONG_PRESS) {
 					Buttons_Reset();
 				}
+			//Иначе ходим по параметрам
+			} else if(A.Button[R_BUTTON].state == SHORT_PRESS || A.Button[L_BUTTON].state == SHORT_PRESS) {
+				//Правая кнопка — шаг вперёд, интонация вверх; левая — назад, интонация вниз
+				Play_Music(PLAY_SYSTEM, A.Button[R_BUTTON].state == SHORT_PRESS ? SONG_NEXT_PARAM : SONG_PREV_PARAM, S.volume_menu, SYS_OCTAVE);
+				Effect_Request();
+				Show_Menu(A.Button[R_BUTTON].state == SHORT_PRESS ? 1 : -1);
+				Buttons_Reset();
 			}
 			
 			Show_Menu(0);
@@ -1105,15 +1112,14 @@ int main(void)
 						A.any_action_counter = TIME_SETS;
 					}
 					
-					//Воспроизводим мелодию, если пользователь не трогает ручку дольше, чем TIME_NoTouch
+					//Воспроизводим мелодию, если пользователь не трогает ручку дольше, чем TIME_NoTouch.
+					//Громкость — максимальная, как у самого таймера (его звонок всегда на VOLUME_MAX),
+					//а не громкость меню: так слышно, как мелодия прозвучит на деле
 					if (A.any_action_counter < TIME_NoTouch && A.melody_flag) {
 						A.melody_flag = 0;
-						if(timer_melody != 0){
-							Play_Music(PLAY_MELODY, timer_melody, S.volume_menu==0 ? 1 : S.volume_menu, Get_Octave(timer_melody));
 						//Если установлен 0, воспроизводим последнюю сохраненную
-						} else {
-							Play_Music(PLAY_MELODY, Timer.melody_00, S.volume_menu==0 ? 1 : S.volume_menu, Get_Octave(Timer.melody_00));
-						}
+						uint8_t m = (timer_melody != 0 ? timer_melody : Timer.melody_00);
+						Play_Music(PLAY_MELODY, m, VOLUME_MAX, Get_Octave(m));
 					}
 					
 					//Продлеваем время нахождения в меню, пока мелодия не доиграла
@@ -3038,14 +3044,18 @@ void Show_Menu(int8_t dir){
 //Автоповтор при удержании кнопки i (j — другая кнопка). Вызывается раз в 1 мс, пока кнопка
 //нажата после антидребезга. Возвращает true, если удержание стало автоповтором: тогда счётчик
 //длительного нажатия не растёт, и длительное нажатие не наступает.
-//Автоповтор — только в режиме настройки (в просмотре длительное нажатие включает будильники)
-//и только пока вторая кнопка отпущена: обе кнопки вместе — это сохранение или выход
+//Автоповтор — в режиме настройки (в просмотре длительное нажатие включает будильники) и в
+//таймере, пока он отсчитывает: там кнопки тоже меняют время. Раньше в отсчёте автоповтора не
+//было, удержание становилось длительным нажатием, и время замирало. Если идёт будильник,
+//длительное нажатие нужно, чтобы его выключить: тогда автоповтора в отсчёте нет.
+//И только пока вторая кнопка отпущена: обе кнопки вместе — это сохранение или выход
 static bool Button_Repeat_Tick(uint8_t i, uint8_t j){
 	volatile Button_TypeDef *b = &A.Button[i];
 	bool other_pressed = HAL_GPIO_ReadPin(GPIOA, (j==0 ? Button_1_Pin : Button_2_Pin)) == GPIO_PIN_RESET;
 
 	if (b->repeat_count == 0) {
-		if (D.state != SETTINGS || other_pressed || b->buttoncounter < REPEAT_DELAY) return false;
+		bool timer_run = (D.menu == TIMER && Alarm[0].state == 0 && Alarm[1].state == 0);
+		if ((D.state != SETTINGS && !timer_run) || other_pressed || b->buttoncounter < REPEAT_DELAY) return false;
 		//Первый шаг
 		b->repeat_count = 1;
 		b->repeat_pending++;
